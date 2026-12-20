@@ -92,6 +92,15 @@ import {
   models as grokModels,
 } from "@paperclipai/adapter-grok-local";
 import {
+  execute as antigravityExecute,
+  testEnvironment as antigravityTestEnvironment,
+  sessionCodec as antigravitySessionCodec,
+} from "@paperclipai/adapter-antigravity-local/server";
+import {
+  agentConfigurationDoc as antigravityAgentConfigurationDoc,
+  models as antigravityModels,
+} from "@paperclipai/adapter-antigravity-local";
+import {
   execute as kimiExecute,
   listKimiSkills,
   syncKimiSkills,
@@ -921,6 +930,22 @@ const grokLocalAdapter: ServerAdapterModule = {
   loginCapability: grokLoginCapability,
 };
 
+const antigravityLocalAdapter: ServerAdapterModule = {
+  type: "antigravity_local",
+  runtimeToolDelivery: "environment",
+  execute: antigravityExecute,
+  testEnvironment: antigravityTestEnvironment,
+  sessionCodec: antigravitySessionCodec,
+  sessionManagement: getAdapterSessionManagement("antigravity_local") ?? undefined,
+  supportsToolRefreshOnResume: true,
+  models: antigravityModels,
+  supportsLocalAgentJwt: true,
+  supportsInstructionsBundle: true,
+  instructionsPathKey: "instructionsFilePath",
+  requiresMaterializedRuntimeSkills: false,
+  agentConfigurationDoc: antigravityAgentConfigurationDoc,
+};
+
 const kimiLocalAdapter: ServerAdapterModule = {
   type: "kimi_local",
   runtimeToolDelivery: "environment",
@@ -1051,6 +1076,7 @@ function registerBuiltInAdapters() {
     acpxLocalAdapter,
     claudeLocalAdapter,
     codexLocalAdapter,
+    antigravityLocalAdapter,
     paperclipRunnerAdapter,
     openCodeLocalAdapter,
     piLocalAdapter,

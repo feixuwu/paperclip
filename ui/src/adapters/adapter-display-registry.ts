@@ -85,6 +85,12 @@ const adapterDisplayMap: Record<string, AdapterDisplayInfo> = {
     icon: Code,
     recommended: true,
   },
+  antigravity_local: {
+    label: "Antigravity CLI",
+    description: "Google Antigravity CLI (agy) local harness",
+    icon: Gem,
+    recommended: true,
+  },
   paperclip_runner: {
     label: "Paperclip Runner",
     description: "Experimental Rust runner with a Codex provider",
