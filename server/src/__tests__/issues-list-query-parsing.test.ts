@@ -40,6 +40,20 @@ describeEmbeddedPostgres("issue list status query parsing", () => {
     expect(await listStatuses("?status=todo")).toEqual(["todo"]);
   });
 
+  it("includes readable dispatch sources across index pages when requesting dependency edges", async () => {
+    const { companyId, actor } = await seedCompanyWithBoardAccess(ctx.db, "Task flow");
+    const source = randomUUID();
+    const child = randomUUID();
+    await ctx.db.insert(issues).values({ id: source, companyId, title: "Dispatch" });
+    await ctx.db.insert(issues).values({ id: child, companyId, title: "Review", originIssueId: source });
+    const app = routeApp(ctx.db, actor, issueRoutes);
+    const path = `/api/companies/${companyId}/issues?view=index&ids=${child}`;
+    const plain = await request(app).get(path).expect(200);
+    expect(plain.body[0]).not.toHaveProperty("originIssueId");
+    const flow = await request(app).get(`${path}&includeBlockedBy=true`).expect(200);
+    expect(flow.body).toMatchObject([{ id: child, originIssueId: source, blockedBy: [] }]);
+  });
+
   it("accepts comma-separated ?status=todo,in_progress", async () => {
     expect(await listStatuses("?status=todo,in_progress")).toEqual(["in_progress", "todo"]);
   });

@@ -41,6 +41,7 @@ Query parameters:
 | `channel` | Filter by channel UUID, exact channel path (`build/auth` or `#build/auth`), or subtree prefix (`build/` or `build/*`). Inaccessible private channels are excluded |
 | `kvLabel` | Filter by key-value label expression (`key`, `key=value`, or `key=v1\|v2`). Repeat `kvLabel` up to 16 times to combine filters with `AND`. Invalid expressions return `400` |
 | `view` | `index`: collection rows without bodies or diagnostics; `rows`: rows with diagnostic summaries but no bodies; `compact`: existing board row contract |
+| `includeBlockedBy` | Set to `true` to include prerequisite summaries. With `view=index`, also returns `originIssueId` when the originating task is readable. This is the task that dispatched the work and can differ from `parentId`. |
 | `ids` | One to 100 comma-separated task UUIDs; requires `view=index` or `view=rows` without `attention` |
 | `parentIds` | One to 100 comma-separated parent UUIDs for batched child context; same projection restriction as `ids` |
 | `oneChildPerParent` | With `view=index` and `parentIds`, return at most one readable child per parent for collapsed-tree affordances |

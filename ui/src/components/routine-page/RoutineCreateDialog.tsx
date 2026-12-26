@@ -7,7 +7,7 @@ import { useToastActions } from "@/context/ToastContext";
 import { queryKeys } from "@/lib/queryKeys";
 import { useNavigate } from "@/lib/router";
 import { EMPTY_ROUTINE_FORM_DRAFT, RoutineEditDialog, type RoutineFormDraft } from "./RoutineEditDialog";
-import { routineFieldsPayload, syncRoutineResponsibility } from "./routine-form";
+import { localTimezone, routineFieldsPayload, syncRoutineResponsibility } from "./routine-form";
 import { routinePath } from "./routine-routes";
 import { useRoutineFormOptions } from "./useRoutineFormOptions";
 
@@ -22,18 +22,26 @@ export function RoutineCreateDialog({
   open,
   onOpenChange,
   folderId = null,
+  scheduleProjectId,
 }: {
   companyId: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   folderId?: string | null;
+  scheduleProjectId?: string;
 }) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const { pushToast } = useToastActions();
   const options = useRoutineFormOptions(companyId, { active: open });
   const [error, setError] = useState<string | null>(null);
-  const initial = useMemo<RoutineFormDraft>(() => ({ ...EMPTY_ROUTINE_FORM_DRAFT }), [open]);
+  const initial = useMemo<RoutineFormDraft>(() => ({
+    ...EMPTY_ROUTINE_FORM_DRAFT,
+    ...(scheduleProjectId ? {
+      projectId: scheduleProjectId,
+      schedule: { cronExpression: "0 9 * * 1-5", timezone: localTimezone() },
+    } : {}),
+  }), [open, scheduleProjectId]);
 
   const create = useMutation({
     mutationFn: async (draft: RoutineFormDraft) => {
@@ -64,8 +72,8 @@ export function RoutineCreateDialog({
           ? { title: "Routine created", body: `Couldn’t save ${missing.join(" and ")}. Open Edit to try again.`, tone: "warn" }
           : { title: "Routine created", tone: "success" },
       );
-      await queryClient.invalidateQueries({ queryKey: queryKeys.routines.list(companyId) });
-      navigate(routinePath(routine.id));
+      await queryClient.invalidateQueries({ queryKey: queryKeys.routines.all(companyId) });
+      if (!scheduleProjectId || missing.length) navigate(routinePath(routine.id));
     },
     onError: (cause) => setError(describeError(cause, { action: "create the routine" }).body),
   });
@@ -78,6 +86,7 @@ export function RoutineCreateDialog({
         onOpenChange(next);
       }}
       mode="create"
+      projectSchedule={Boolean(scheduleProjectId)}
       initial={initial}
       agents={options.agents}
       projects={options.projects}

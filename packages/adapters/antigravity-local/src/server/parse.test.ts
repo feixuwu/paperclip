@@ -37,6 +37,19 @@ describe("antigravity_local parser & sessionCodec", () => {
     expect(uiEntries.map((e) => e.kind)).toEqual(["init", "assistant", "result"]);
   });
 
+  it("pairs running and finished agy tool steps in the run view without exposing shell output", () => {
+    const step = { step_type: "tool", step_index: 3, tool_name: "run_command",
+      tool_info: { parameters: { command: "private-command" }, output: "private-output" } };
+    const entries = ["ACTIVE", "DONE"].flatMap(state => parseAntigravityStdoutLine(
+      JSON.stringify({ event: "step_update", step_update: { ...step, state } }), "now",
+    ));
+    expect(entries).toMatchObject([
+      { kind: "tool_call", toolUseId: "3", name: "run_command" },
+      { kind: "tool_result", toolUseId: "3", isError: false },
+    ]);
+    expect(JSON.stringify(entries)).not.toContain("private-");
+  });
+
   it("detects unknown session errors and round-trips sessionCodec", () => {
     expect(isAntigravityUnknownSessionError("", "Error: conversation not found")).toBe(true);
     expect(isAntigravityUnknownSessionError("OK", "")).toBe(false);

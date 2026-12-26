@@ -1104,6 +1104,7 @@ export type CompactIssue = Pick<
   | "originKind"
   | "originId"
   | "originRunId"
+  | "originIssueId"
   | "requestDepth"
   | "billingCode"
   | "executionWorkspaceId"

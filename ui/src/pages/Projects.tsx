@@ -24,8 +24,9 @@ import {
   useResourceMemberships,
 } from "../hooks/useResourceMemberships";
 import { ProjectsToolbar, type ProjectSortField, type ProjectSortDir } from "@/components/ProjectsToolbar";
-import { Hexagon } from "lucide-react";
-import { Lock } from "lucide-react";
+import { Hexagon, Lock, Trash2 } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { DeleteProjectDialog } from "./project-detail/ProjectMenu";
 import { Card } from "@/components/ui/card";
 import { companyProjectsQuery } from "@/lib/company-projects-query";
 
@@ -77,6 +78,7 @@ export function Projects() {
   const { openNewProject } = useDialogActions();
   const { setBreadcrumbs } = useBreadcrumbs();
   const [query, setQuery] = useState("");
+  const [deleting, setDeleting] = useState<Project | null>(null);
   const [sortField, setSortField] = useState<ProjectSortField>("name");
   const [sortDir, setSortDir] = useState<ProjectSortDir>("asc");
 
@@ -147,6 +149,9 @@ export function Projects() {
     <div className="space-y-4">
       <ProjectsToolbar query={query} onQueryChange={setQuery} sortField={sortField} sortDir={sortDir}
         onSortChange={(field, direction) => { setSortField(field); setSortDir(direction); }} onNewProject={openNewProject} />
+      {deleting?.companyId === selectedCompanyId && (
+        <DeleteProjectDialog project={deleting} onClose={() => setDeleting(null)} onDeleted={() => setDeleting(null)} />
+      )}
 
       {pins.error && <p role="alert" className="text-sm text-destructive">{pins.error}</p>}
 
@@ -258,6 +263,14 @@ export function Projects() {
                                 />
                               </>
                             )}
+                            <Button variant="ghost" size="icon-sm" aria-label={`Delete ${project.name}`} title="Delete project"
+                              className="text-muted-foreground hover:text-destructive" onClick={event => {
+                                event.preventDefault();
+                                event.stopPropagation();
+                                setDeleting(project);
+                              }}>
+                              <Trash2 />
+                            </Button>
                           </div>
                         }
                       />

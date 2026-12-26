@@ -8999,7 +8999,19 @@ export function issueRoutes(
       throw error;
     }
     if (view === "index") {
-      const body = result.map((issue) => ({ ...toCompactIssue(issue), listProjection: "index" as const }));
+      // Most dispatch sources are already in the readable page. Check the
+      // remaining sources once, including those on another cursor page.
+      const visible = new Set(result.map(issue => issue.id));
+      const missing = listFilters.includeBlockedBy
+        ? result.flatMap(({ originIssueId }) => originIssueId && !visible.has(originIssueId) ? [originIssueId] : [])
+        : [];
+      for (const id of await readableIssueIds(req, companyId, missing)) visible.add(id);
+      const body = result.map(issue => ({
+        ...toCompactIssue(issue),
+        listProjection: "index" as const,
+        ...(listFilters.includeBlockedBy && issue.originIssueId && visible.has(issue.originIssueId)
+          ? { originIssueId: issue.originIssueId } : {}),
+      }));
       return {
         kind: "compact",
         body,

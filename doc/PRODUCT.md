@@ -164,12 +164,59 @@ Coordinator Recents lets you pin tasks, agent chats, and projects above More.
 The pin button appears on the current row or when a row is hovered or focused
 with the keyboard. Shortcuts share the saved order with pinned pages and stay
 available as Recents changes.
-In **More → Projects**, each project row also lets you pin or unpin its sidebar
+In **Projects**, each project row also lets you pin or unpin its sidebar
 shortcut without opening the project. Project star and join/leave controls appear
 only in the Classic workspace.
-In Recents and pinned navigation, clicking a project row opens or closes its
-folder to show up to 12 recently updated tasks. Each task links to its detail page.
+In Recents and pinned navigation, clicking a project name opens its tasks.
+The adjacent arrow expands or collapses up to 12 recently updated tasks.
+Tasks are nested under their parent or dispatcher when both appear in that
+recent set. Each task links to its detail page.
 The task list loads when expanded and keeps the task status and unread markers.
+
+Creating a project opens it. The menu beside its name lets you search for and
+switch projects, create another project, or confirm deletion. Deletion removes
+the project's routines and schedules. Tasks, retained execution workspaces and
+unsettled executions prevent deletion. Archiving keeps the project's history.
+
+**Tasks → Flow** opens a diagram beside the selected task. Select a step to
+inspect it, edit its instructions or rerun it. Solid arrows represent task
+relationships. Dashed arrows show recorded execution order between adjacent
+groups of subtasks whose times do not overlap. They impose no scheduling rule.
+Return markers open the original dispatcher's task. Use the search button to
+find any step across separate flows. On mobile, **Back to flow** restores
+the selected step and zoom.
+
+In Flow and Tree, task links in the same project open the linked step in
+the reading pane. Document links open the document there. Back returns to
+the previous step without closing the diagram. Full task pages, individual
+runs and links outside the project open separately.
+
+An optional Markdown task document with key `step-guide` supplies a
+reader-facing title and explanation. The flow uses its title on the node.
+The inspector shows the explanation before the original reply and task
+instructions. Editing or rerunning the task still uses the actual task
+instructions. The guide is authored separately and does not update on rerun.
+
+In **Tasks → Tree**, expand the task flow to follow work from a brief to
+its subtasks. When one sibling dispatched another, the flow nests the new
+task under its dispatcher. The detail pane retains the original parent link.
+Subtasks follow creation order with explicit prerequisites first among peers.
+Parallel groups show work from one dispatch with overlapping execution times.
+Branch counts cover all descendant tasks. Search keeps a match's ancestors
+visible and clearing the search restores collapsed branches.
+
+Select a task to read its instructions, recent agent reply and runs. Open a
+document in the full viewer or follow a dependency in the same project pane.
+The selected task is linked in the URL. **Edit** can save the
+title and instructions alone or request another run in the same task. A run
+request sends one follow-up to the assigned agent under the usual execution
+controls. For a task already waiting on an automatic retry, **Retry now**
+brings the pending attempt forward. **List & board** retains the full collection
+controls.
+
+**Scheduled tasks** shows the project's scheduled routines. Create one with an
+agent, frequency and time zone. The switch pauses or enables the whole routine.
+Open the routine to change individual schedules or inspect past runs.
 
 Agent-owned tasks show **In Progress** only while a task-linked run is queued
 or running. When execution ends, their visible status reflects recovery

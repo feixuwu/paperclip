@@ -4976,7 +4976,7 @@ html:has(.design-proposal-theme) .design-navigation-group-label {
 .design-sidebar-project-toggle { width: calc(100% - var(--design-sidebar-item-inset) * 2); }
 .design-sidebar .design-sidebar-item:is(:hover, [aria-current="page"]) { background: var(--design-sidebar-item-highlight); color: var(--design-sidebar-item-active-foreground); }
 .design-sidebar-pin-target > [aria-pressed] { opacity: 0; pointer-events: none; }
-.design-sidebar-pin-target:is(:hover, :has(> [aria-current="page"], > :focus-visible)) {
+.design-sidebar-pin-target:is(:hover, :focus-within, :has(> [aria-current="page"], > .design-sidebar-project-toggle[data-active="true"])) {
   > .design-sidebar-item { padding-inline-end: calc(var(--spacing) * 10); background: var(--design-sidebar-item-highlight); color: var(--design-sidebar-item-active-foreground); }
   > [aria-pressed] { opacity: 1; pointer-events: auto; }
 }
@@ -4993,6 +4993,11 @@ html:has(.design-proposal-theme) .design-navigation-group-label {
 .design-sidebar-new-task svg { width: var(--design-page-icon-size); height: var(--design-page-icon-size); }
 .design-sidebar-new-task:hover { background: var(--design-sidebar-item-highlight); color: var(--design-sidebar-item-active-foreground); }
 .design-sidebar-recents .design-sidebar-item { font-weight: var(--font-weight-normal); }
+.design-sidebar .design-sidebar-project-toggle[data-active="true"] {
+  background: var(--design-sidebar-item-highlight);
+  color: var(--design-sidebar-item-active-foreground);
+  font-weight: var(--font-weight-semibold);
+}
 .design-sidebar-navigation > :not(.design-sidebar-recents) { flex-shrink: 0; }
 .design-sidebar-recents { display: flex; flex: 1; min-height: 0; }
 .design-sidebar-recents [data-slot="sidebar-group-label"] { color: var(--muted-foreground); }
@@ -5037,6 +5042,50 @@ html:has(.design-proposal-theme) .design-navigation-group-label {
 .design-page-toolbar .design-view-trigger { justify-content: space-between; min-width: calc(var(--spacing) * 28); }
 .design-task-search { display: flex; align-items: center; gap: var(--design-page-control-gap); width: var(--design-page-search-width); min-width: var(--design-page-search-min); height: var(--design-page-control-height); padding-inline: var(--design-page-control-padding); border: var(--task-row-rule-width) solid var(--design-page-control-border); border-radius: var(--design-page-control-radius); color: var(--muted-foreground); background: var(--design-page-search-surface); }
 .design-task-search:focus-within { border-color: var(--ring); outline: none; box-shadow: var(--focus-ring-shadow); }
+.project-task-search .design-task-search { width: 100%; min-width: 0; }
+.paperclip-markdown.step-reading { line-height: var(--leading-relaxed); }
+.paperclip-markdown.step-reading p { line-height: var(--leading-loose); margin-block-end: calc(var(--spacing) * 3); }
+.task-diagram-panel {
+  --flow-dot: color-mix(in oklab, var(--muted-foreground) 19%, transparent);
+  --flow-surface: color-mix(in oklab, var(--muted) 45%, var(--card));
+  --flow-selection: var(--status-task-icon-in_progress);
+  --flow-height: max(calc(var(--spacing) * 112), calc(100dvh - var(--spacing) * 56));
+  --flow-node-width: calc(var(--spacing) * 90);
+  --flow-node-min: calc(var(--spacing) * 34);
+  --flow-wire-width: calc(var(--spacing) * .375);
+}
+@media (width >= 48rem) {
+  .task-diagram-panel { height: var(--flow-height); }
+}
+@media (width < 48rem) {
+  .task-diagram-body { flex: none; height: max(calc(var(--spacing) * 90), calc(100dvh - var(--spacing) * 84)); }
+}
+.task-diagram-viewport {
+  background-color: var(--flow-surface);
+  background-image: radial-gradient(var(--flow-dot) calc(var(--spacing) * .2), transparent calc(var(--spacing) * .25));
+  background-size: calc(var(--spacing) * 4) calc(var(--spacing) * 4);
+}
+.task-diagram-canvas { min-width: min-content; }
+.task-diagram-layer { min-width: min-content; }
+.task-diagram-node { cursor: pointer; min-width: var(--flow-node-min); }
+.task-diagram-node[data-return="false"] { max-width: var(--flow-node-width); }
+.task-diagram-node[aria-current="step"] {
+  border-color: var(--flow-selection);
+  background: color-mix(in oklab, var(--flow-selection) 6%, var(--card));
+  box-shadow: 0 0 0 var(--flow-wire-width) var(--flow-selection);
+}
+.task-diagram-label { background: var(--card); }
+.task-diagram-wire {
+  fill: none;
+  stroke: var(--muted-foreground);
+  stroke-width: var(--flow-wire-width);
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+.task-diagram-wire[data-active="true"] { stroke: var(--flow-selection); }
+.task-diagram-wire[data-kind="sequence"] path:first-child {
+  stroke-dasharray: var(--spacing) var(--spacing);
+}
 .design-task-search input { min-width: 0; height: 100%; padding: 0; border: none; border-radius: 0; background: transparent; color: var(--foreground); box-shadow: none; font-size: var(--design-page-type-size); line-height: var(--design-page-type-leading); }
 .design-task-search input:focus-visible { outline: none; box-shadow: none; }
 .design-task-search input::-webkit-search-cancel-button { display: none; }
@@ -5253,6 +5302,12 @@ html:has(.design-proposal-theme) .design-navigation-group-label {
 [data-canonical-tabs] .canonical-tab:hover:not(:disabled) {
   background: var(--muted-highlight);
   color: var(--foreground);
+}
+.project-navigation [data-canonical-tabs] .canonical-tab:is([data-state="active"], [aria-checked="true"]) {
+  background: var(--accent);
+  color: var(--accent-foreground);
+  font-weight: var(--font-weight-semibold);
+  box-shadow: inset 0 0 0 var(--task-row-rule-width) var(--border);
 }
 [data-canonical-tabs] .canonical-tab:focus-visible {
   outline: var(--focus-ring-stroke-width) solid var(--ring);

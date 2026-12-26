@@ -57,7 +57,7 @@ export function routineStatusDetail({
   return "Only runs when you start it";
 }
 
-export function nextScheduledRun(triggers: readonly RoutineTrigger[]): Date | null {
+export function nextScheduledRun(triggers: readonly Pick<RoutineTrigger, "kind" | "enabled" | "nextRunAt">[]): Date | null {
   return triggers
     .filter((trigger) => trigger.kind === "schedule" && trigger.enabled && trigger.nextRunAt)
     .map((trigger) => new Date(trigger.nextRunAt as Date))

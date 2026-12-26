@@ -174,7 +174,7 @@ function RoutineDetailPage({ companyId, routineId, view }: { companyId: string; 
     if (editOpenRef.current && base && fresh.latestRevisionNumber - base.number <= 1) {
       baseRevisionRef.current = { id: fresh.latestRevisionId, number: fresh.latestRevisionNumber };
     }
-    void queryClient.invalidateQueries({ queryKey: queryKeys.routines.list(companyId) });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.routines.all(companyId) });
     void queryClient.invalidateQueries({ queryKey: queryKeys.routines.revisions(routineId) });
     void queryClient.invalidateQueries({ queryKey: queryKeys.routines.activity(companyId, routineId) });
     return fresh;

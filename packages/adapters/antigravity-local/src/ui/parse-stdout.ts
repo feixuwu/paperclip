@@ -53,6 +53,19 @@ export function parseAntigravityStdoutLine(line: string, ts: string): Transcript
       if (delta) return [{ kind: "thinking", ts, text: delta, delta: true }];
       return [];
     }
+    if (stepType === "tool") {
+      // agy reports one step twice. Its nested parameters and output may
+      // contain environment values, so only surface the name and state.
+      const info = asRecord(step.tool_info);
+      const name = asStr(step.tool_name) || asStr(info?.name) || "tool";
+      const toolUseId = String(step.step_index ?? "");
+      const state = asStr(step.state);
+      if (state === "ACTIVE") return [{ kind: "tool_call", ts, name, toolUseId, input: {} }];
+      if (state === "DONE" || state === "FAILED" || state === "ERROR") {
+        return [{ kind: "tool_result", ts, toolUseId, toolName: name, content: state, isError: state !== "DONE" || Boolean(step.error) }];
+      }
+      return [];
+    }
     if (stepType === "tool_call" || stepType === "tool_use") {
       const name = asStr(step.tool_name) || asStr(step.name) || "tool";
       return [{ kind: "tool_call", ts, name, input: step.arguments ?? step.input ?? {} }];

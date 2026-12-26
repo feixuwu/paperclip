@@ -1,7 +1,7 @@
 import { useShowAgentCreatedTasks } from "../hooks/useShowAgentCreatedTasks";
 import { configurationWarningMessages } from "../lib/configuration-warnings";
 import { useCallback, useEffect, useMemo, useState, useRef } from "react";
-import { Link, useParams, useNavigate, useLocation, Navigate } from "@/lib/router";
+import { Link, useParams, useNavigate, useLocation, useSearchParams, Navigate } from "@/lib/router";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { PROJECT_COLORS, PROJECT_ICON_NAMES, isUuidLike, type BudgetPolicySummary, type Project } from "@paperclipai/shared";
 import { budgetsApi } from "../api/budgets";
@@ -26,6 +26,10 @@ import { IssuesList } from "../components/IssuesList";
 import { PageSkeleton } from "../components/PageSkeleton";
 import { QueryErrorState, useQueryView } from "../components/QueryView";
 import { PageTabBar } from "../components/PageTabBar";
+import { TabFilters } from "../components/TabBar";
+import { ProjectMenu } from "./project-detail/ProjectMenu";
+import { ProjectSchedules } from "./project-detail/ProjectSchedules";
+import { ProjectTasks } from "./project-detail/ProjectTasks";
 import { ProjectWorkspacesContent } from "../components/ProjectWorkspacesContent";
 import { SummarySlotCard } from "../components/SummarySlotCard";
 import { MembershipAction } from "../components/MembershipAction";
@@ -55,7 +59,7 @@ import { companyProjectsQuery } from "@/lib/company-projects-query";
 
 /* ── Top-level tab types ── */
 
-type ProjectBaseTab = "list" | "plugin-operations" | "workspaces" | "configuration" | "budget";
+type ProjectBaseTab = "list" | "schedules" | "plugin-operations" | "workspaces" | "configuration" | "budget";
 type ProjectPluginTab = `plugin:${string}`;
 type ProjectTab = ProjectBaseTab | ProjectPluginTab;
 
@@ -72,6 +76,7 @@ function resolveProjectTab(pathname: string, projectId: string): ProjectTab | nu
   if (tab === "configuration") return "configuration";
   if (tab === "budget") return "budget";
   if (tab === "issues") return "list";
+  if (tab === "schedules") return "schedules";
   if (tab === "plugin-operations") return "plugin-operations";
   if (tab === "workspaces") return "workspaces";
   return null;
@@ -192,9 +197,10 @@ function ProjectTilePicker({
 
 /* ── List (issues) tab content ── */
 
-function ProjectIssuesList({ projectId, companyId }: { projectId: string; companyId: string }) {
+function ProjectIssuesList({ project, view }: { project: Project; view: string }) {
+  const details = view !== "list";
+  const { id: projectId, companyId } = project;
   const showAgentCreatedTasks = useShowAgentCreatedTasks(companyId, "paperclip:project-issues-view");
-  const queryClient = useQueryClient();
 
   const { data: agents } = useQuery({
     queryKey: queryKeys.agents.list(companyId),
@@ -221,13 +227,13 @@ function ProjectIssuesList({ projectId, companyId }: { projectId: string; compan
   usePublishSharedQueryData(sharedLiveRuns, liveRuns, liveRunsUpdatedAt);
   const { data: projects } = useQuery({
     ...companyProjectsQuery(companyId),
-    enabled: !!companyId,
+    enabled: !details,
   });
 
   const issuesQuery = useQuery({
     queryKey: [...queryKeys.issues.listByProject(companyId, projectId), showAgentCreatedTasks],
     queryFn: () => issuesApi.listAll(companyId, { projectId, includeRoutineExecutions: true, includeAgentCreatedTasks: showAgentCreatedTasks }),
-    enabled: !!companyId,
+    enabled: !details,
   });
   const { data: issues } = issuesQuery;
   const issuesView = useQueryView(issuesQuery);
@@ -237,6 +243,11 @@ function ProjectIssuesList({ projectId, companyId }: { projectId: string; compan
     companyId,
     invalidateKeys: [queryKeys.issues.listByProject(companyId, projectId), queryKeys.issues.list(companyId)],
   });
+
+  if (details) {
+    return <ProjectTasks companyId={companyId} projectId={projectId} projectName={project.name} diagram={view === "flow"}
+      agents={agents} liveIssueIds={liveIssueIds} paused={Boolean(project.pausedAt)} />;
+  }
 
   if (issuesView.kind === "error") return <QueryErrorState error={issuesView.error} action="load project tasks" onRetry={issuesView.retry} retrying={issuesView.isFetching} />;
 
@@ -364,6 +375,8 @@ export function ProjectDetail() {
     return isProjectPluginTab(tab) ? tab : null;
   }, [location.search]);
   const activeTab = activeRouteTab ?? pluginTabFromSearch;
+  const [searchParams, setSearchParams] = useSearchParams();
+  const taskView = searchParams.get("view") ?? (filter ? "list" : "flow");
 
   const projectQuery = useQuery({
     queryKey: [...queryKeys.projects.detail(routeProjectRef), lookupCompanyId ?? null],
@@ -551,32 +564,9 @@ export function ProjectDetail() {
       navigate(`/projects/${canonicalProjectRef}?tab=${encodeURIComponent(activeTab)}`, { replace: true });
       return;
     }
-    if (activeTab === "configuration") {
-      navigate(`/projects/${canonicalProjectRef}/configuration`, { replace: true });
-      return;
-    }
-    if (activeTab === "budget") {
-      navigate(`/projects/${canonicalProjectRef}/budget`, { replace: true });
-      return;
-    }
-    if (activeTab === "plugin-operations") {
-      navigate(`/projects/${canonicalProjectRef}/plugin-operations`, { replace: true });
-      return;
-    }
-    if (activeTab === "workspaces") {
-      navigate(`/projects/${canonicalProjectRef}/workspaces`, { replace: true });
-      return;
-    }
-    if (activeTab === "list") {
-      if (filter) {
-        navigate(`/projects/${canonicalProjectRef}/issues/${filter}`, { replace: true });
-        return;
-      }
-      navigate(`/projects/${canonicalProjectRef}/issues`, { replace: true });
-      return;
-    }
-    navigate(`/projects/${canonicalProjectRef}`, { replace: true });
-  }, [project, routeProjectRef, canonicalProjectRef, activeTab, filter, navigate, location.pathname]);
+    const path = activeTab === "list" ? (filter ? `issues/${filter}` : "issues") : activeTab;
+    if (path) navigate(`/projects/${canonicalProjectRef}/${path}${location.search}`, { replace: true });
+  }, [project, routeProjectRef, canonicalProjectRef, activeTab, filter, navigate, location.pathname, location.search]);
 
   useEffect(() => {
     closePanel();
@@ -700,7 +690,7 @@ export function ProjectDetail() {
   }
 
   // Redirect bare /projects/:id to cached tab or default /issues
-  if (routeProjectRef && activeTab === null) {
+  if (project && routeProjectRef && activeTab === null) {
     let cachedTab: string | null = null;
     if (project?.id) {
       try { cachedTab = localStorage.getItem(`paperclip:project-tab:${project.id}`); } catch {}
@@ -713,6 +703,9 @@ export function ProjectDetail() {
     }
     if (cachedTab === "budget") {
       return <Navigate to={`/projects/${canonicalProjectRef}/budget`} replace />;
+    }
+    if (cachedTab === "schedules") {
+      return <Navigate to={`/projects/${canonicalProjectRef}/schedules`} replace />;
     }
     if (cachedTab === "plugin-operations" && project?.managedByPlugin) {
       return <Navigate to={`/projects/${canonicalProjectRef}/plugin-operations`} replace />;
@@ -753,17 +746,7 @@ export function ProjectDetail() {
       navigate(`/projects/${canonicalProjectRef}?tab=${encodeURIComponent(tab)}`);
       return;
     }
-    if (tab === "workspaces") {
-      navigate(`/projects/${canonicalProjectRef}/workspaces`);
-    } else if (tab === "budget") {
-      navigate(`/projects/${canonicalProjectRef}/budget`);
-    } else if (tab === "plugin-operations") {
-      navigate(`/projects/${canonicalProjectRef}/plugin-operations`);
-    } else if (tab === "configuration") {
-      navigate(`/projects/${canonicalProjectRef}/configuration`);
-    } else {
-      navigate(`/projects/${canonicalProjectRef}/issues`);
-    }
+    navigate(`/projects/${canonicalProjectRef}/${tab === "list" ? "issues" : tab}`);
   };
 
   return (
@@ -812,12 +795,15 @@ export function ProjectDetail() {
           />
         </div>
         <div className="min-w-0 space-y-2">
-          <InlineEditor
-            value={project.name}
-            onSave={(name) => updateProject.mutate({ name })}
-            as="h2"
-            className="text-xl font-bold"
-          />
+          <div className="flex items-center gap-1">
+            <InlineEditor
+              value={project.name}
+              onSave={(name) => updateProject.mutate({ name })}
+              as="h2"
+              className="min-w-0 text-xl font-bold wrap-anywhere"
+            />
+            <ProjectMenu key={project.id} project={project} />
+          </div>
           {project.pauseReason === "budget" ? (
             <div className="inline-flex items-center gap-2 rounded-full border border-red-500/30 bg-red-500/10 px-3 py-1 text-(length:--text-micro) font-medium uppercase tracking-(--tracking-caps) text-red-800 dark:text-red-200">
               <span className="h-2 w-2 rounded-full bg-red-400" />
@@ -888,31 +874,41 @@ export function ProjectDetail() {
         itemClassName="inline-flex"
       />
 
-      <Tabs value={activeTab ?? "list"} onValueChange={(value) => handleTabChange(value as ProjectTab)}>
-        <PageTabBar
-          items={[
-            { value: "list", label: "Tasks" },
-
-            ...(project.managedByPlugin ? [{ value: "plugin-operations", label: "Plugin operations" }] : []),
-            ...(showWorkspacesTab ? [{ value: "workspaces", label: "Workspaces" }] : []),
-            { value: "configuration", label: "Configuration" },
-            { value: "budget", label: "Budget" },
-            ...pluginTabItems.map((item) => ({
-              value: item.value,
-              label: item.label,
-            })),
-          ]}
-          align="start"
-          value={activeTab ?? "list"}
-          onValueChange={(value) => handleTabChange(value as ProjectTab)}
-        />
-      </Tabs>
-
-
+      <div className="project-navigation flex flex-wrap items-center justify-between gap-2">
+        <Tabs className="min-w-0" value={activeTab ?? "list"} onValueChange={(value) => handleTabChange(value as ProjectTab)}>
+          <PageTabBar
+            items={[
+              { value: "list", label: "Tasks" },
+              { value: "schedules", label: "Scheduled tasks" },
+              ...(project.managedByPlugin ? [{ value: "plugin-operations", label: "Plugin operations" }] : []),
+              ...(showWorkspacesTab ? [{ value: "workspaces", label: "Workspaces" }] : []),
+              { value: "configuration", label: "Configuration" },
+              { value: "budget", label: "Budget" },
+              ...pluginTabItems.map((item) => ({
+                value: item.value,
+                label: item.label,
+              })),
+            ]}
+            align="start"
+            value={activeTab ?? "list"}
+            onValueChange={(value) => handleTabChange(value as ProjectTab)}
+          />
+        </Tabs>
+        {activeTab === "list" && (
+          <TabFilters label="Task view" size="compact" value={taskView}
+            items={[{ value: "flow", label: "流转图" }, { value: "details", label: "任务树" }, { value: "list", label: "列表与看板" }]}
+            onValueChange={next => {
+              const search = new URLSearchParams(searchParams);
+              search.set("view", next);
+              setSearchParams(search, { replace: true });
+            }} />
+        )}
+      </div>
 
       {activeTab === "list" && project?.id && resolvedCompanyId && (
-        <ProjectIssuesList projectId={project.id} companyId={resolvedCompanyId} />
+        <ProjectIssuesList key={project.id} project={project} view={taskView} />
       )}
+      {activeTab === "schedules" && <ProjectSchedules key={project.id} project={project} />}
 
       {activeTab === "plugin-operations" && project?.id && resolvedCompanyId && project.managedByPlugin && (
         <ProjectPluginOperationsList

@@ -30,6 +30,15 @@ describe("issuesApi.list", () => {
     mockApi.patch.mockResolvedValue({});
   });
 
+  it("reads step titles in a batch without fetching the contents of every guide", async () => {
+    const signal = new AbortController().signal;
+    await issuesApi.documentSummariesByKey("company-1", ["one", "two"], "step-guide", { signal });
+    expect(mockApi.get).toHaveBeenCalledWith(
+      "/companies/company-1/issue-documents?issueIds=one%2Ctwo&key=step-guide&includeBody=false",
+      { signal, cache: "no-store" },
+    );
+  });
+
   it("encodes a linked comment id as one path component and forwards cancellation", async () => {
     const signal = new AbortController().signal;
     await issuesApi.getComment("issue-1", "../../health?raw=true#fragment", { signal });
@@ -62,6 +71,19 @@ describe("issuesApi.list", () => {
     expect(result).toHaveLength(501);
     expect(mockApi.get).toHaveBeenNthCalledWith(1, "/companies/company-1/issues?createdFromIssueId=source-1&limit=500&sortField=id&sortDir=asc");
     expect(mockApi.get).toHaveBeenNthCalledWith(2, "/companies/company-1/issues?createdFromIssueId=source-1&limit=500&sortField=id&sortDir=asc&afterId=task-499");
+  });
+
+  it("keeps the compact project filter and cursor when fetching a large task index", async () => {
+    const first = Array.from({ length: 500 }, (_, index) => ({ id: String(index) }));
+    mockApi.get.mockResolvedValueOnce(first).mockResolvedValueOnce([{ id: "500" }]);
+    const result = await issuesApi.listAllCompact("company-1", {
+      projectId: "p1", projection: "index", includeAgentCreatedTasks: true, includeRoutineExecutions: true,
+    });
+    expect(result).toHaveLength(501);
+    const query = new URLSearchParams(mockApi.get.mock.calls[1][0].split("?")[1]);
+    expect(Object.fromEntries(query)).toMatchObject({
+      view: "index", projectId: "p1", afterId: "499", includeRoutineExecutions: "true", includeAgentCreatedTasks: "true",
+    });
   });
 
   it("passes parentId through to the company issues endpoint", async () => {

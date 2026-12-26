@@ -55,6 +55,7 @@ export type RoutineEditDialogProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   mode?: "edit" | "create";
+  projectSchedule?: boolean;
   initial: RoutineFormDraft;
   agents: readonly RoutinePageAgent[];
   projects: readonly RoutinePageProject[];
@@ -98,6 +99,7 @@ export function RoutineEditDialog({
   open,
   onOpenChange,
   mode = "edit",
+  projectSchedule = false,
   initial,
   agents,
   projects,
@@ -132,6 +134,7 @@ export function RoutineEditDialog({
   useEffect(() => {
     if (!open) return;
     setDraft(initial);
+    setScheduleValid(true);
     setSecretsOpen(Object.keys(initial.env ?? {}).length > 0);
     setConfirmingDiscard(false);
     setSecretsDirty(false);
@@ -151,7 +154,8 @@ export function RoutineEditDialog({
         (responsibility) => responsibility.id !== draft.responsibilityId && responsibility.projectIds?.includes(draft.projectId),
       ) ?? null
     : null;
-  const canSave = draft.title.trim().length > 0 && scheduleValid && !saving && !saveConflict && (mode === "create" || dirty);
+  const canSave = draft.title.trim().length > 0 && scheduleValid && !saving && !saveConflict && (mode === "create" || dirty)
+    && (!projectSchedule || Boolean(draft.schedule && draft.assigneeAgentId));
 
   /** Saves the draft, including secrets rows still being typed. */
   const submit = () => {
@@ -190,7 +194,7 @@ export function RoutineEditDialog({
     <Dialog open={open} onOpenChange={(next) => (next ? onOpenChange(true) : requestClose())}>
       <DialogContent className="flex max-h-(--sz-calc-18) flex-col gap-0 overflow-hidden p-0 sm:max-w-3xl">
         <DialogHeader className="px-6 pb-4 pt-6">
-          <DialogTitle>{mode === "create" ? "New routine" : "Edit routine"}</DialogTitle>
+          <DialogTitle>{projectSchedule ? "New scheduled task" : mode === "create" ? "New routine" : "Edit routine"}</DialogTitle>
           <DialogDescription className="sr-only">
             {mode === "create" ? "Describe the work, then choose who does it and when." : "Change what this routine does, who does it, and when."}
           </DialogDescription>
@@ -276,7 +280,7 @@ export function RoutineEditDialog({
                     </Select>
                   )}
                 />
-                <Button
+                {!projectSchedule && <Button
                   type="button"
                   variant="ghost"
                   size="sm"
@@ -287,7 +291,7 @@ export function RoutineEditDialog({
                   }}
                 >
                   Remove schedule
-                </Button>
+                </Button>}
               </div>
             ) : (
               <Button
@@ -357,7 +361,7 @@ export function RoutineEditDialog({
 
           <div className="flex max-w-xs flex-col gap-6">
             <div className="flex min-w-0 flex-col gap-2">
-              <Label>Default agent</Label>
+              <Label>{projectSchedule ? "Default agent (required)" : "Default agent"}</Label>
               <InlineEntitySelector
                 value={draft.assigneeAgentId}
                 options={agents.map((agent) => ({ id: agent.id, label: agent.name }))}
@@ -395,6 +399,7 @@ export function RoutineEditDialog({
               <Label>Project</Label>
               <InlineEntitySelector
                 value={draft.projectId}
+                disabled={projectSchedule}
                 options={projects.map((project) => ({ id: project.id, label: project.name }))}
                 placeholder="No project"
                 noneLabel="No project"
@@ -535,7 +540,7 @@ export function RoutineEditDialog({
               <div className="flex min-w-0 items-center gap-3">
                 {error ? <p className="min-w-0 text-sm text-destructive" role="alert">{error}</p> : null}
                 <Button type="submit" form={`${titleId}-form`} disabled={!canSave}>
-                  {saving ? "Saving…" : mode === "create" ? "Create routine" : "Save changes"}
+                  {saving ? "Saving…" : projectSchedule ? "Create scheduled task" : mode === "create" ? "Create routine" : "Save changes"}
                 </Button>
               </div>
             </>

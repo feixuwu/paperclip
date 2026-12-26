@@ -29,6 +29,7 @@ import type {
   IssueRecentComments,
   IssueQueuedCommentQueue,
   IssueDocument,
+  IssueDocumentBatch,
   IssueLabel,
   IssueRecoveryAction,
   WorkspaceSourceInspection,
@@ -293,6 +294,20 @@ function issueListSearchParams(filters?: IssueListFilters) {
   return params;
 }
 
+type AllIssueFilters = Omit<IssueListFilters, "limit" | "offset" | "sortField" | "sortDir" | "afterId" | "attention">;
+
+async function listIssuePages<T extends { id: string }>(filters: AllIssueFilters, read: (page: IssueListFilters) => Promise<T[]>) {
+  const pageSize = 500;
+  const tasks = new Map<string, T>();
+  let afterId: string | undefined;
+  for (;;) {
+    const page = await read({ ...filters, limit: pageSize, sortField: "id", sortDir: "asc", afterId });
+    for (const task of page) tasks.set(task.id, task);
+    if (page.length < pageSize) return [...tasks.values()];
+    afterId = page[page.length - 1]!.id;
+  }
+}
+
 export const issuesApi = {
   inboxMine: (companyId: string, options?: RequestOptions) => {
     const path = `/companies/${companyId}/inbox/mine`;
@@ -325,17 +340,10 @@ export const issuesApi = {
     return api.get<IssueChatBootstrap<RunForIssue, LiveRunForIssue, ActiveRunForIssue>>(path, { ...options, cache: "no-store" });
   },
   /** Fetch every page for bounded task-detail relations, not just the default first page. */
-  listAll: async (companyId: string, filters: Omit<IssueListFilters, "limit" | "offset" | "sortField" | "sortDir" | "afterId" | "attention">, options?: RequestOptions): Promise<Issue[]> => {
-    const pageSize = 500;
-    const tasks = new Map<string, Issue>();
-    let afterId: string | undefined;
-    for (;;) {
-      const page = await issuesApi.list(companyId, { ...filters, limit: pageSize, sortField: "id", sortDir: "asc", afterId }, options);
-      for (const task of page) tasks.set(task.id, task);
-      if (page.length < pageSize) return [...tasks.values()];
-      afterId = page[page.length - 1]!.id;
-    }
-  },
+  listAll: (companyId: string, filters: AllIssueFilters, options?: RequestOptions): Promise<Issue[]> =>
+    listIssuePages(filters, page => issuesApi.list(companyId, page, options)),
+  listAllCompact: (companyId: string, filters: AllIssueFilters, options?: RequestOptions): Promise<CompactIssue[]> =>
+    listIssuePages(filters, page => issuesApi.listCompact(companyId, page, options)),
   list: (
     companyId: string,
     filters?: IssueListFilters,
@@ -754,6 +762,10 @@ export const issuesApi = {
     api.delete<IssueComment>(`/issues/${id}/comments/${commentId}?mode=cancel`),
   deleteComment: (id: string, commentId: string) =>
     api.delete<IssueComment>(`/issues/${id}/comments/${commentId}`),
+  documentSummariesByKey: (companyId: string, ids: string[], key: string, options?: RequestOptions) => {
+    const query = new URLSearchParams({ issueIds: ids.join(","), key, includeBody: "false" });
+    return api.get<IssueDocumentBatch>(`/companies/${companyId}/issue-documents?${query}`, { ...options, cache: "no-store" });
+  },
   listDocuments: (id: string, options?: { includeSystem?: boolean }) =>
     api.get<IssueDocument[]>(
       `/issues/${id}/documents${options?.includeSystem ? "?includeSystem=true" : ""}`,

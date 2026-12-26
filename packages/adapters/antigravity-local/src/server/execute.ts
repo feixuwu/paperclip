@@ -8,14 +8,20 @@ import {
   asNumber,
   asString,
   asStringArray,
+  applyPaperclipWorkspaceEnv,
   buildInvocationEnvForLogs,
   buildPaperclipEnv,
+  buildRuntimeToolsEnv,
   DEFAULT_PAPERCLIP_AGENT_PROMPT_TEMPLATE,
   ensureAbsoluteDirectory,
-  ensurePathInEnv,
+  isPaperclipSkillSourceMissing,
+  joinPromptSections,
   parseObject,
+  readPaperclipRuntimeSkillEntries,
   renderTemplate,
+  resolveLegacyPaperclipDesiredSkillNames,
   runChildProcess,
+  selectPaperclipPromptSections,
 } from "@paperclipai/adapter-utils/server-utils";
 import { DEFAULT_ANTIGRAVITY_LOCAL_MODEL } from "../index.js";
 import {
@@ -41,21 +47,14 @@ export function resolveAntigravityCommand(configuredCommand: string): string {
 }
 
 function buildRuntimeEnv(
-  agent: AdapterExecutionContext["agent"],
+  ctx: AdapterExecutionContext,
   configEnv: Record<string, unknown>,
-  authToken?: string,
+  workspace: Record<string, unknown>,
+  cwd: string,
 ): Record<string, string> {
+  // runChildProcess adds the sanitized host environment. Copying process.env
+  // here would override that filtering with server-only configuration.
   const env: Record<string, string> = {};
-  for (const [k, v] of Object.entries(process.env)) {
-    if (typeof v === "string") env[k] = v;
-  }
-  const paperclipEnv = buildPaperclipEnv(agent);
-  for (const [k, v] of Object.entries(paperclipEnv)) {
-    if (typeof v === "string") env[k] = v;
-  }
-  if (authToken) {
-    env.PAPERCLIP_API_KEY = authToken;
-  }
   for (const [k, v] of Object.entries(configEnv)) {
     if (typeof v === "string") {
       env[k] = v;
@@ -64,15 +63,24 @@ function buildRuntimeEnv(
       if (typeof val === "string") env[k] = val;
     }
   }
-  if (process.platform === "win32") {
-    if (!env.SystemRoot) env.SystemRoot = "C:\\Windows";
-    if (!env.WINDIR) env.WINDIR = "C:\\Windows";
-  }
+  Object.assign(env, buildPaperclipEnv(ctx.agent, ctx.agentIdentity), buildRuntimeToolsEnv(ctx.runtimeTools));
+  if (ctx.authToken) env.PAPERCLIP_API_KEY = ctx.authToken;
+  env.PAPERCLIP_RUN_ID = ctx.runId;
+  const taskId = asString(ctx.context.taskId, "") || asString(ctx.context.issueId, "");
+  const reason = asString(ctx.context.wakeReason, "");
+  const commentId = asString(ctx.context.wakeCommentId, "") || asString(ctx.context.commentId, "");
+  if (taskId) env.PAPERCLIP_TASK_ID = taskId;
+  if (reason) env.PAPERCLIP_WAKE_REASON = reason;
+  if (commentId) env.PAPERCLIP_WAKE_COMMENT_ID = commentId;
+  applyPaperclipWorkspaceEnv(env, {
+    workspaceCwd: cwd,
+    workspaceSource: asString(workspace.source, ""),
+    workspaceId: asString(workspace.workspaceId, ""),
+    agentHome: asString(workspace.agentHome, ""),
+  });
   if (!env.NO_COLOR) env.NO_COLOR = "1";
   if (!env.AGY_CLI_DISABLE_AUTO_UPDATE) env.AGY_CLI_DISABLE_AUTO_UPDATE = "1";
-  return Object.fromEntries(
-    Object.entries(ensurePathInEnv(env)).filter((e): e is [string, string] => typeof e[1] === "string"),
-  );
+  return env;
 }
 
 function createEventForwardingLog(
@@ -109,10 +117,13 @@ function createEventForwardingLog(
 }
 
 export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExecutionResult> {
-  const { runId, agent, runtime, config, context, onLog, onMeta, onEvent, authToken } = ctx;
+  const { runId, agent, runtime, config, context, onLog, onMeta, onEvent } = ctx;
 
   const command = resolveAntigravityCommand(asString(config.command, "agy"));
-  const cwd = asString(config.cwd, "") || process.cwd();
+  const workspace = parseObject(context.paperclipWorkspace);
+  const configuredCwd = asString(config.cwd, "");
+  const cwd = workspace.source === "agent_home" && configuredCwd
+    ? configuredCwd : asString(workspace.cwd, "") || configuredCwd || process.cwd();
   await ensureAbsoluteDirectory(cwd, { createIfMissing: true });
 
   const model = asString(config.model, DEFAULT_ANTIGRAVITY_LOCAL_MODEL).trim();
@@ -124,9 +135,16 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
   const instructionsFilePath = asString(config.instructionsFilePath, "").trim();
   const promptTemplate = asString(config.promptTemplate, DEFAULT_PAPERCLIP_AGENT_PROMPT_TEMPLATE);
 
-  const env = buildRuntimeEnv(agent, parseObject(config.env), authToken);
+  const env = buildRuntimeEnv(ctx, parseObject(config.env), workspace, cwd);
+  const available = await readPaperclipRuntimeSkillEntries(config, import.meta.dirname);
+  const desired = new Set(resolveLegacyPaperclipDesiredSkillNames(config, available));
+  const skills = available.filter(skill => desired.has(skill.key) && !isPaperclipSkillSourceMissing(skill));
 
   const sections: string[] = [];
+  if (skills.length) {
+    sections.push("Assigned skills (read the Paperclip skill for coordination):\n" +
+      skills.map(skill => `- ${skill.key}: ${path.join(skill.source, "SKILL.md")}`).join("\n"));
+  }
   if (instructionsFilePath) {
     try {
       const content = await fsPromises.readFile(instructionsFilePath, "utf8");
@@ -157,8 +175,9 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
     run: { id: runId, source: "on_demand" },
     context,
   });
-  sections.push(renderedPrompt);
-  const fullPrompt = sections.join("\n\n");
+  if (env.PAPERCLIP_API_KEY) {
+    sections.push("For Paperclip API calls use PAPERCLIP_API_URL with Authorization: Bearer <PAPERCLIP_API_KEY> and X-Paperclip-Run-Id: <PAPERCLIP_RUN_ID> from the environment. Never print credentials. Work only on the assigned task.");
+  }
 
   const storedParams = parseObject(runtime.sessionParams);
   const runtimeSessionId = asString(storedParams.sessionId, runtime.sessionId ?? "").trim();
@@ -169,19 +188,22 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
   const initialSessionId = canResume ? runtimeSessionId : null;
 
   const tmpDir = await fsPromises.mkdtemp(path.join(os.tmpdir(), "paperclip-agy-"));
-  let promptArgValue = fullPrompt;
-  const addDirs: string[] = [];
-  if (instructionsFilePath) {
-    addDirs.push(path.dirname(instructionsFilePath));
-  }
-  if (fullPrompt.length > MAX_INLINE_PRINT_CHARS) {
-    const promptFilePath = path.join(tmpDir, "paperclip-run-prompt.md");
-    await fsPromises.writeFile(promptFilePath, fullPrompt, "utf8");
-    addDirs.push(tmpDir);
-    promptArgValue = `Read the complete task instructions from "${promptFilePath}" and execute them immediately in the current workspace.`;
-  }
-
-  const buildArgs = (resumeSessionId: string | null): string[] => {
+  const runAttempt = async (resumeSessionId: string | null) => {
+    const { taskContextNote, wakePrompt } = selectPaperclipPromptSections(context, {
+      resumedSession: Boolean(resumeSessionId),
+    });
+    const fullPrompt = joinPromptSections([
+      ...sections, renderedPrompt, wakePrompt, taskContextNote, asString(context.paperclipSessionHandoffMarkdown, ""),
+    ]);
+    const addDirs = skills.map(skill => skill.source);
+    if (instructionsFilePath) addDirs.push(path.dirname(instructionsFilePath));
+    let promptArgValue = fullPrompt;
+    if (fullPrompt.length > MAX_INLINE_PRINT_CHARS) {
+      const promptFilePath = path.join(tmpDir, "paperclip-run-prompt.md");
+      await fsPromises.writeFile(promptFilePath, fullPrompt, { encoding: "utf8", mode: 0o600 });
+      addDirs.push(tmpDir);
+      promptArgValue = `Read the complete task instructions from "${promptFilePath}" and execute them immediately in the current workspace.`;
+    }
     const args: string[] = ["--output-format", "stream-json"];
     if (dangerouslySkipPermissions) args.push("--dangerously-skip-permissions");
     if (model) args.push("--model", model);
@@ -192,11 +214,6 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
     }
     if (extraArgs.length > 0) args.push(...extraArgs);
     args.push(`--print=${promptArgValue}`);
-    return args;
-  };
-
-  const runAttempt = async (resumeSessionId: string | null) => {
-    const args = buildArgs(resumeSessionId);
     if (onMeta) {
       await onMeta({
         adapterType: "antigravity_local",

@@ -500,6 +500,7 @@ export const queryKeys = {
       ["issues", "file-resources", issueId, "availability", refKeys] as const,
   },
   routines: {
+    all: (companyId: string) => ["routines", companyId] as const,
     list: (companyId: string, filters?: { projectId?: string | null }) =>
       [
         "routines",

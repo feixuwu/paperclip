@@ -8,6 +8,8 @@ import { projectsApi } from "../api/projects";
 import { describeError } from "../api/errors";
 import { queryKeys } from "../lib/queryKeys";
 import { trackRecentProject } from "../lib/recent-projects";
+import { useNavigate } from "@/lib/router";
+import { projectUrl } from "@/lib/utils";
 import { ProjectTile } from "./ProjectTile";
 import { Dialog, DialogContent, DialogTitle } from "./ui/dialog";
 import { QueryErrorState, useQueryView } from "./QueryView";
@@ -17,10 +19,12 @@ import { ProjectRepositoryInput, repositoryOptionsKey } from "./ProjectRepositor
 import { ConnectionSetupFlow } from "@/features/connections/ConnectionSetupFlow";
 
 export function NewProjectDialog() {
+  const navigate = useNavigate();
   const { newProjectOpen, closeNewProject } = useDialog();
   const { selectedCompanyId } = useCompany();
   return selectedCompanyId && newProjectOpen
-    ? <NewProjectForm key={selectedCompanyId} companyId={selectedCompanyId} onClose={closeNewProject} /> : null;
+    ? <NewProjectForm key={selectedCompanyId} companyId={selectedCompanyId} onClose={closeNewProject}
+        onCreated={project => navigate(`${projectUrl(project)}/issues`)} /> : null;
 }
 
 /** `onCreated` runs with the new project before the form closes (a caller filing it somewhere, say). */
