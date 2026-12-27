@@ -20,6 +20,8 @@ vi.mock("./ProjectTaskDetail", () => ({
   </>,
 }));
 vi.mock("@/api/issues", () => ({ issuesApi: {
+  listInteractions: async () => [],
+  listApprovals: async () => [],
   documentSummariesByKey: async () => ({ items: [] }),
   getDocument: async () => new Promise(() => {}),
 } }));
@@ -64,6 +66,54 @@ afterEach(() => {
 });
 
 describe("project task selection", () => {
+  it("follows the next assignee only while requested and stops on manual inspection", async () => {
+    const progress = (n: number) => [1, 2, 3].map(i => ({
+      ...tasks[i], status: i === n ? "in_progress" : i < n ? "done" : "blocked", parentId: i === 1 ? null : "id-1",
+    }));
+    client.setQueryData(key, progress(1));
+    render("/projects/project/issues?view=flow&task=id-1");
+    const canvas = host.querySelector(".task-diagram-canvas");
+    const toggle = host.querySelector<HTMLButtonElement>('[aria-label="跟随执行进度"]')!;
+    act(() => toggle.click());
+    act(() => client.setQueryData(key, progress(2)));
+    render();
+    expect(detail()).toBe("id-2");
+    act(() => host.querySelector<HTMLButtonElement>('[data-flow-node="id-1"]')!.click());
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    act(() => client.setQueryData(key, progress(3)));
+    render();
+    expect(detail()).toBe("id-1");
+    expect(host.querySelector(".task-diagram-canvas")).toBe(canvas);
+  });
+  it("returns to the selected step from the archive and jumps between ongoing work and the latest delivery", () => {
+    client.setQueryData(key, [
+      { ...tasks[1], status: "in_progress" }, { ...tasks[2], completedAt: new Date(9) },
+      { ...tasks[3], completedAt: new Date(4) }, { ...tasks[4], isArchivedForMe: true },
+    ]);
+    render("/projects/project/issues?view=flow&task=id-1");
+    const click = (label: string) => act(() => [...host.querySelectorAll("button")].find(el => el.textContent?.includes(label))!.click());
+    click("查看归档");
+    expect(detail()).toBe("id-4");
+    click("返回当前任务");
+    expect(detail()).toBe("id-1");
+    const canvas = host.querySelector(".task-diagram-canvas");
+    click("最近完成");
+    expect(detail()).toBe("id-2");
+    click("正在处理");
+    expect(detail()).toBe("id-1");
+    expect(host.querySelector(".task-diagram-canvas")).toBe(canvas);
+  });
+  it("keeps archived work out of current flows and reopens the archive without deleting either selection", () => {
+    client.setQueryData(key, [tasks[1], {...tasks[2], isArchivedForMe:true}]);
+    render("/projects/project/issues?view=flow");
+    expect(detail()).toBe("id-1");
+    const toggle = (text:string) => act(() => [...host.querySelectorAll("button")].find(el=>el.textContent?.includes(text))!.click());
+    toggle("查看归档");
+    expect(detail()).toBe("id-2");
+    toggle("返回当前任务");
+    expect(detail()).toBe("id-1");
+  });
+
   it("keeps the diagram mounted and zoomed while reading linked steps and documents", () => {
     client.setQueryData(key, [tasks[1],{ ...tasks[2],parentId:"id-1" },{ ...tasks[3],parentId:"id-1" }]);
     render("/OPS/projects/project/issues?view=flow&task=id-1");
@@ -134,8 +184,8 @@ describe("project task selection", () => {
     client.setQueryData(key, example);
     render();
     expect(detail()).toBe("id-1");
-    expect(current()).toContain("4/4 done");
-    expect(host.textContent).toContain("Parallel · 2 tasks");
+    expect(current()).toContain("已完成 4/4");
+    expect(host.textContent).toContain("2 个并行任务");
     act(() => row(4).click());
     const toggle = () => host.querySelector<HTMLButtonElement>('button[aria-label$="subtasks of OPS-2"]')!;
     act(() => toggle().click());

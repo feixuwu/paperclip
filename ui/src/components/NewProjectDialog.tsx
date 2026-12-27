@@ -4,6 +4,7 @@ import { PROJECT_COLORS, type Project, type ProjectRepository } from "@paperclip
 import { X } from "lucide-react";
 import { useDialog } from "../context/DialogContext";
 import { useCompany } from "../context/CompanyContext";
+import { projectTeamsQuery } from "@/api/projectTeams";
 import { projectsApi } from "../api/projects";
 import { describeError } from "../api/errors";
 import { queryKeys } from "../lib/queryKeys";
@@ -28,9 +29,11 @@ export function NewProjectDialog() {
 }
 
 /** `onCreated` runs with the new project before the form closes (a caller filing it somewhere, say). */
-export function NewProjectForm({ companyId, onClose, onCreated }: { companyId: string; onClose: () => void; onCreated?: (project: Project) => Promise<unknown> | void }) {
+export function NewProjectForm({ companyId, teamId, onClose, onCreated }: { companyId: string; teamId?: string; onClose: () => void; onCreated?: (project: Project) => Promise<unknown> | void }) {
   const client = useQueryClient();
   const [name, setName] = useState("");
+  const teams = useQuery(projectTeamsQuery(companyId));
+  const [assigned, setAssigned] = useState(teamId ?? "");
   const [color] = useState(() => PROJECT_COLORS[Math.floor(Math.random() * PROJECT_COLORS.length)]!);
   const [repos, setRepos] = useState<ProjectRepository[]>([]);
   const [connecting, setConnecting] = useState(false);
@@ -46,7 +49,7 @@ export function NewProjectForm({ companyId, onClose, onCreated }: { companyId: s
   const environmentReady = Boolean(environmentView.kind !== "error" && options && (!options.error || selectedGroup) && (!options.groups.length || selectedGroup));
 
   const create = useMutation({
-    mutationFn: () => projectsApi.create(companyId, { name: name.trim(), color, status: "planned", repositoryIds: repos.map((repo) => repo.id), ...(selectedGroup ? { environmentId, expectedStorageProviderPluginId: selectedGroup.storageProviderPluginId } : {}) }),
+    mutationFn: () => projectsApi.create(companyId, { name: name.trim(), color, status: "planned", ...(assigned ? { teamId: assigned } : {}), repositoryIds: repos.map((repo) => repo.id), ...(selectedGroup ? { environmentId, expectedStorageProviderPluginId: selectedGroup.storageProviderPluginId } : {}) }),
     onSuccess: async (project) => {
       trackRecentProject(project.id, companyId);
       void client.invalidateQueries({ queryKey: queryKeys.projects.all(companyId) });
@@ -67,14 +70,21 @@ export function NewProjectForm({ companyId, onClose, onCreated }: { companyId: s
       </div> : <form className="flex min-h-0 flex-col overflow-hidden" onSubmit={(event) => { event.preventDefault(); if (name.trim() && environmentReady && !create.isPending) create.mutate(); }}>
         <div className="flex shrink-0 flex-col gap-4 px-5 pb-4 pt-5">
           <div className="flex items-center justify-between gap-3">
-            <DialogTitle className="text-lg font-semibold">Create project</DialogTitle>
+            <DialogTitle className="text-lg font-semibold">新建项目</DialogTitle>
             <Button type="button" variant="ghost" size="icon-sm" disabled={create.isPending} aria-label="Close new project" onClick={onClose}><X className="size-4" /></Button>
           </div>
           <div className="flex items-center gap-3 rounded-lg border border-input px-3 focus-within:border-ring focus-within:ring-1 focus-within:ring-ring">
             <ProjectTile color={color} size="sm" />
-            <input ref={input} aria-label="Project name" value={name} disabled={create.isPending} onChange={(event) => setName(event.target.value)} placeholder="Project name" required
+            <input ref={input} aria-label="Project name" value={name} disabled={create.isPending} onChange={(event) => setName(event.target.value)} placeholder="给项目起个名字" required
               className="h-10 w-full min-w-0 border-0 bg-transparent text-base outline-none placeholder:text-muted-foreground md:text-sm" />
           </div>
+          <label className="space-y-2 text-sm font-medium">负责团队
+            <NativeSelect value={assigned} onChange={e => setAssigned(e.target.value)} disabled={create.isPending}>
+              <option value="">先创建，稍后分配团队</option>
+              {teams.data?.teams.map(team => <option key={team.id} value={team.id}>{team.name} · {team.members.length} 人 · {team.steps.length} 步</option>)}
+            </NativeSelect>
+          </label>
+          {teams.error && <p role="alert" className="text-sm text-destructive">{describeError(teams.error).body}</p>}
         </div>
         <div role="region" aria-label="Source repositories" tabIndex={0} className="min-h-0 overflow-y-auto overscroll-contain px-5 pb-1 outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring">
           {options && options.groups.length > 1 && <div className="mb-4 space-y-2">
@@ -96,8 +106,8 @@ export function NewProjectForm({ companyId, onClose, onCreated }: { companyId: s
         </div>
         {create.status === "error" && <p role="alert" className="px-5 pt-3 text-sm text-destructive">{describeError(create.error).body}</p>}
         <div className="flex shrink-0 justify-between gap-2 px-5 py-5">
-          <Button type="button" variant="ghost" disabled={create.isPending} onClick={onClose}>Cancel</Button>
-          <Button type="submit" disabled={!name.trim() || !environmentReady || create.isPending}>{create.isPending ? "Creating…" : "Create project"}</Button>
+          <Button type="button" variant="ghost" disabled={create.isPending} onClick={onClose}>取消</Button>
+          <Button type="submit" disabled={!name.trim() || !environmentReady || create.isPending}>{create.isPending ? "创建中…" : "创建项目"}</Button>
         </div>
       </form>}
     </DialogContent>

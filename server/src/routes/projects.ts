@@ -56,6 +56,8 @@ import { assertCanManageProjectWorkspaceRuntimeServices } from "./workspace-runt
 import { getTelemetryClient } from "../telemetry.js";
 import { appendWithCap } from "../adapters/utils.js";
 import { secretService } from "../services/secrets.js";
+import { registerProjectTeamRoutes } from "./project-teams.js";
+import { projectTeamForCompany } from "../services/project-teams.js";
 
 const WORKSPACE_CONTROL_OUTPUT_MAX_CHARS = 256 * 1024;
 const SHARED_WORKSPACE_STOP_AND_RESTART_ACTIONS = new Set(["stop", "restart"]);
@@ -63,6 +65,7 @@ const SHARED_WORKSPACE_STOP_AND_RESTART_ACTIONS = new Set(["stop", "restart"]);
 export function projectRoutes(db: Db) {
   const router = Router();
   router.use(skillAccessRequestContext);
+  registerProjectTeamRoutes(router, db);
   const svc = projectService(db);
 
   async function repositoryViewer(req: Request) {
@@ -401,6 +404,10 @@ export function projectRoutes(db: Db) {
   router.post("/companies/:companyId/projects", validate(createProjectSchema), async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
+    if (req.body.teamId) {
+      assertBoard(req);
+      await projectTeamForCompany(db, companyId, req.body.teamId);
+    }
     type CreateProjectPayload = Parameters<typeof svc.create>[1] & {
       workspace?: Parameters<typeof svc.createWorkspace>[1];
       repositoryIds?: string[];
@@ -508,7 +515,7 @@ export function projectRoutes(db: Db) {
         runId: actor.runId, issueId: runContext?.issue.id,
         action: "project.created", entityType: "project", entityId: project.id,
         details: {
-          name: project.name, description: project.description, icon: project.icon,
+          name: project.name, description: project.description, icon: project.icon, teamId: project.teamId,
           sourceIssueId: runContext?.issue.id ?? null,
           repositories: [...(repositories ?? []).map(repo => ({ id: repo.id, name: repo.fullName, url: repo.url })), ...registeredUrls.map(repo => ({ id: repo.url, name: repo.fullName, url: repo.url })),
             ...(createdWorkspace?.repoUrl ? [{ id: createdWorkspace.id, name: createdWorkspace.name, url: createdWorkspace.repoUrl }] : []),
@@ -536,6 +543,11 @@ export function projectRoutes(db: Db) {
     if (!existing) return;
     if (!(await assertProjectReadAllowed(req, res, existing))) return;
     const body = { ...req.body };
+    if (body.teamId !== undefined) {
+      assertBoard(req);
+      assertCompanyAccess(req, existing.companyId);
+      if (body.teamId) await projectTeamForCompany(db, existing.companyId, body.teamId);
+    }
     if (body.visibility !== undefined) {
       if (!(await assertCanManageProjectPrivacy(req, res, existing))) return;
     }
@@ -581,6 +593,7 @@ export function projectRoutes(db: Db) {
       entityId: project.id,
       details: {
         changedKeys: Object.keys(req.body).sort(),
+        ...(body.teamId !== undefined ? { previousTeamId: existing.teamId, teamId: body.teamId } : {}),
         envKeys:
           body.env && typeof body.env === "object" && !Array.isArray(body.env)
             ? Object.keys(body.env as Record<string, unknown>).sort()

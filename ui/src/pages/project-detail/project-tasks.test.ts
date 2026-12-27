@@ -1,7 +1,8 @@
-import type { Issue, IssueDocumentSummary } from "@paperclipai/shared";
+import type { Agent, Issue, IssueDocumentSummary } from "@paperclipai/shared";
 import { describe, expect, it } from "vitest";
-import { isTaskRun, projectReadingTarget, projectTaskRows, taskDocumentLinks, taskUpdate, runUnavailableReason } from "./project-tasks";
+import { inlineGuideBody, isTaskRun, projectReadingTarget, projectTaskRows, stepStatusLabel, taskDocumentLinks, taskUpdate, runUnavailableReason } from "./project-tasks";
 import { buildTaskFlow, visibleTaskFlow } from "@/lib/project-task-flow";
+import { runActivityText } from "./project-tasks";
 
 const task = {
   id: "task-1", companyId: "co", projectId: "p1", identifier: "OPS-1", issueNumber: 1,
@@ -9,6 +10,28 @@ const task = {
 } as Issue;
 
 describe("project task flow", () => {
+  it("distinguishes a recent run signal from a silent process, queued work and a finished run", () => {
+    const now = Date.UTC(2026, 11, 27, 10, 30);
+    const run = { status: "running", startedAt: new Date(now - 6 * 60_000), lastOutputAt: new Date(now - 46_000) };
+    expect(runActivityText(run, now)).toContain("46 秒前");
+    expect(runActivityText({ ...run, lastEventAt: new Date(now - 8_000) }, now)).toContain("8 秒前");
+    expect(runActivityText({ ...run, status: "queued" }, now)).toContain("排队");
+    expect(runActivityText({ ...run, status: "succeeded" }, now)).toBeNull();
+    expect(runActivityText({ ...run, silence: "critical" }, now)).toContain("长时间没有输出");
+    expect(runActivityText({ status: "running" }, now)).toContain("首次");
+  });
+  it("names outstanding reviewers consistently and keeps the guide title only once", () => {
+    const people = new Map([["a", { name: "甲" } as Agent], ["b", { name: "乙" } as Agent]]);
+    const waiting: Issue = { ...task, status: "blocked", blockedBy: [
+      { ...task, assigneeAgentId: "a", status: "in_progress" },
+      { ...task, assigneeAgentId: "b", status: "in_progress" },
+      { ...task, assigneeAgentId: "c", status: "done" },
+    ] };
+    expect(stepStatusLabel(waiting, people)).toBe("等待甲、乙交付");
+    expect(stepStatusLabel(waiting, new Map())).toBe("等待 2 项交付");
+    expect(inlineGuideBody("# 评审\r\n\r\n正文", "评审")).toBe("正文");
+    expect(inlineGuideBody("# 重要\n正文", "评审")).toBe("# 重要\n正文");
+  });
   const row = (id: string, n: number, override: Partial<Issue> = {}) => ({
     ...task, id, identifier: `OPS-${n}`, issueNumber: n, title: id, parentId: "root", ...override,
   });
@@ -81,6 +104,9 @@ describe("project task details", () => {
     expect(resolve("/OPS/issues/OPS-1#document-plan&viewer=full")).toEqual({ id: "one", key: "plan" });
     expect(resolve("/issues/two")).toEqual({ id: "two" });
     expect(resolve("#document-report")).toEqual({ id: "one", key: "report" });
+    expect(resolve("/OPS/issues/two#document-proposal&revision=v1&interaction=request")).toEqual({
+      id: "two", key: "proposal", revision: "v1",
+    });
     expect(resolve("#document-report&documentIssue=two")).toEqual({ id: "two", key: "report" });
     for (const href of ["/XYZ/issues/two", "//elsewhere.org/OPS/issues/two", "/OPS/issues/missing",
       "/OPS/issues/two#document-plan&revision=old", "/OPS/issues/OPS-1#interaction-request"]) {
@@ -144,6 +170,10 @@ describe("project task details", () => {
     expect(runUnavailableReason(task, false, true)).toBeTruthy();
     expect(runUnavailableReason({ ...task, assigneeAgentId: null }, false, false)).toContain("负责人");
     expect(runUnavailableReason({ ...task, executionRunId: "live" }, false, false)).toBeTruthy();
+    const before = (status: Issue["status"]) => [{ id: "step", status }] as Issue["blockedBy"];
+    expect(runUnavailableReason({ ...task, status:"blocked", blockedBy: before("in_progress") }, false, false)).toContain("前置任务");
+    expect(runUnavailableReason({ ...task, status:"blocked", blockedBy: before("cancelled") }, false, false)).toContain("已取消");
+    expect(runUnavailableReason({ ...task, status:"blocked", blockedBy: before("done") }, false, false)).toBeNull();
   });
 
   it("reuses an open task's pending retry but still reopens a closed task and ignores stale assignees", () => {

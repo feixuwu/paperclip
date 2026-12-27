@@ -1,8 +1,9 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Agent } from "@paperclipai/shared";
 import { useQuery } from "@tanstack/react-query";
+import { decisionStep, useStepRequests } from "./step-decisions";
 import { issuesApi } from "@/api/issues";
-import { STEP_GUIDE, stepOwner, stepStatuses } from "./project-tasks";
+import { STEP_GUIDE, stepOwner, stepStatusLabel } from "./project-tasks";
 import { ArrowDownLeft, ChevronLeft, ChevronRight, Maximize, Minus, Plus, Search, Workflow } from "lucide-react";
 import { StatusIcon } from "@/components/StatusIcon";
 import { ToolbarSearch } from "@/components/ToolbarSearch";
@@ -113,7 +114,19 @@ function Step({ node, current, agents, projectName, onPick, guide }: Pick<Props,
   const owner = task.assigneeAgentId ? stepOwner(agents.get(task.assigneeAgentId)?.name) : task.assigneeUserId ? "人工处理" : "还未分配";
   const status = resolveTaskStatusPresentation(task);
   const title = guide || parallel?.detail || projectTaskTitle(task.title, projectName);
-  const label = stepStatuses[status.glyphStatus] ?? status.label;
+  const label = stepStatusLabel(task, agents);
+  if (node.decision) {
+    const decision = node.decision;
+    const result = decision.state === "approved" ? "已批准" : decision.state === "pending" ? "等待确认" : "已退回";
+    return (
+      <button type="button" data-flow-node={node.id} aria-current={current ? "step" : undefined}
+        onClick={() => onPick(node)} title={decision.title}
+        className="task-diagram-node flex min-w-0 flex-1 flex-col items-center gap-1 rounded-lg border bg-accent px-3 py-2 text-center hover:border-foreground">
+        <span className="text-sm font-semibold">{result} · {decision.at.toLocaleString("zh-CN", { dateStyle: "short", timeStyle: "short" })}</span>
+        <span className="line-clamp-2 text-xs wrap-anywhere">{decision.title}</span>
+      </button>
+    );
+  }
   return (
     <button type="button" data-flow-node={node.id} data-return={node.returning} aria-current={current ? "step" : undefined}
       aria-label={`${node.returning ? "交回 " : ""}${task.identifier ?? ""} ${title} · ${owner} · ${label}`}
@@ -155,13 +168,28 @@ function pageLayers(group: DiagramGroup, page: number) {
 }
 
 export function ProjectTaskDiagram({ flow, selected, agents, projectName, onSelect, onCreate, focusId, hidden }: Props) {
-  const { groups, groupFor } = useMemo(() => taskDiagrams(flow), [flow]);
   const target = selected ?? focusId;
+  // One read for the dispatcher of the visible branch, never one per node.
+  const root = useMemo(() => {
+    const index = target ? flow.findIndex(item => item.task.id === target) : 0;
+    let start = Math.max(0, index);
+    while (start > 0 && flow[start].depth > 0) start--;
+    return flow[start];
+  }, [flow, target]);
+  const dispatcher = root?.total ? root.task.id : undefined;
+  const { interactions, approvals } = useStepRequests(root?.task.companyId ?? "", dispatcher);
+  const decision = useMemo(() => dispatcher ? decisionStep(dispatcher, interactions, approvals,
+    flow.filter(item => item.parent?.id === dispatcher).map(item => item.task)) : undefined,
+    [dispatcher, interactions, approvals, flow]);
+  const { groups, groupFor } = useMemo(() => taskDiagrams(flow, decision), [flow, decision]);
   const index = groupFor.get(target ?? "") ?? 0;
   const group = groups[index];
   const [lastPick, setLastPick] = useState<string>();
-  const activeId = target && lastPick === `return:${target}` ? lastPick : target;
   const nodes = useMemo(() => group?.layers.flat() ?? [], [group]);
+  // Opening the dispatcher's task should show the handoff instead of scrolling
+  // to its original brief, which can be several screens above the new work.
+  const activeId = nodes.find(n => n.id === lastPick && n.item.task.id === target)?.id
+    ?? nodes.find(n => n.decision && n.item.task.id === target)?.id ?? target;
   const page = Math.max(0, Math.floor(nodes.findIndex(n => n.id === activeId) / PAGE_SIZE));
   const layers = useMemo(() => group ? pageLayers(group, page) : [], [group, page]);
   const ids = useMemo(() => [...new Set(layers.flat().map(node => node.item.task.id))], [layers]);

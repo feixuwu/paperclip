@@ -2,7 +2,8 @@ import type { Issue } from "@paperclipai/shared";
 
 export type ProjectTaskRow = Pick<Issue, "id" | "companyId" | "projectId" | "title" | "identifier" | "issueNumber"
   | "status" | "displayStatus" | "assigneeAgentId" | "assigneeUserId" | "externalConversationState" | "blockerAttention"
-  | "parentId" | "originIssueId" | "originRunId" | "blockedBy" | "startedAt" | "completedAt" | "cancelledAt">;
+  | "parentId" | "originIssueId" | "originRunId" | "blockedBy" | "blockedInboxAttention" | "startedAt" | "completedAt" | "cancelledAt">
+  & Partial<Pick<Issue, "createdAt">>;
 
 export function projectTaskTitle(title: string, projectName?: string) {
   if (!projectName) return title;

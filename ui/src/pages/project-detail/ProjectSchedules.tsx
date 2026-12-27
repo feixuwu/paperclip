@@ -4,6 +4,7 @@ import type { Project, RoutineListItem } from "@paperclipai/shared";
 import { CalendarClock, Pencil, Plus } from "lucide-react";
 import { describeError } from "@/api/errors";
 import { routinesApi } from "@/api/routines";
+import { projectTeamsQuery } from "@/api/projectTeams";
 import { EmptyState } from "@/components/EmptyState";
 import { PageSkeleton } from "@/components/PageSkeleton";
 import { QueryErrorState, useQueryView } from "@/components/QueryView";
@@ -37,12 +38,12 @@ function ScheduledTask({ routine }: { routine: RoutineListItem }) {
             <h3 className="text-sm font-medium">{routine.title}</h3>
             {schedules.map(trigger => (
               <p key={trigger.id} className="text-sm text-muted-foreground">
-                {describeScheduleTrigger(trigger)} · {trigger.timezone}{!trigger.enabled && " · Paused"}
+                {describeScheduleTrigger(trigger)} · {trigger.timezone}{!trigger.enabled && " · 已暂停"}
               </p>
             ))}
             <p className="text-xs text-muted-foreground">
-              {!routine.assigneeAgentId ? "Choose an agent to run automatically" : !active ? "Routine paused"
-                : next ? `Next run ${formatNextRun(next)}` : schedules.some(trigger => trigger.enabled) ? "Schedule enabled" : "All schedules paused"}
+              {!routine.assigneeAgentId ? "指定执行人后才能自动运行" : !active ? "已暂停"
+                : next ? `下次运行 ${formatNextRun(next)}` : schedules.some(trigger => trigger.enabled) ? "已启用" : "所有计划都已暂停"}
             </p>
           </div>
         </Link>
@@ -50,7 +51,7 @@ function ScheduledTask({ routine }: { routine: RoutineListItem }) {
           <ToggleSwitch checked={active} onCheckedChange={() => toggle.mutate()}
             aria-label={`${active ? "Pause" : "Enable"} routine ${routine.title}`} disabled={toggle.isPending || !routine.assigneeAgentId} />
           <Button asChild size="sm" variant="outline">
-            <Link to={routineEditPath(routine.id)}><Pencil /> Edit</Link>
+            <Link to={routineEditPath(routine.id)}><Pencil /> 编辑</Link>
           </Button>
         </div>
       </div>
@@ -62,6 +63,7 @@ function ScheduledTask({ routine }: { routine: RoutineListItem }) {
 export function ProjectSchedules({ project }: { project: Project }) {
   const [creating, setCreating] = useState(false);
   const { id: projectId, companyId } = project;
+  const teams = useQuery(projectTeamsQuery(companyId));
   const routines = useQueryView<RoutineListItem[]>(useQuery({
     queryKey: queryKeys.routines.list(companyId, { projectId }),
     queryFn: () => routinesApi.list(companyId, { projectId }),
@@ -79,18 +81,19 @@ export function ProjectSchedules({ project }: { project: Project }) {
       {scheduled.length ? (
         <>
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-sm font-medium">Scheduled tasks ({scheduled.length})</h3>
-            {!project.archivedAt && <Button size="sm" onClick={() => setCreating(true)}><Plus /> New scheduled task</Button>}
+            <h3 className="text-sm font-medium">定时任务（{scheduled.length}）</h3>
+            {!project.archivedAt && <Button size="sm" onClick={() => setCreating(true)}><Plus /> 新建定时任务</Button>}
           </div>
           <Card className="gap-0 py-0">
             <ul className="divide-y">{scheduled.map(routine => <ScheduledTask key={routine.id} routine={routine} />)}</ul>
           </Card>
         </>
       ) : (
-        <EmptyState title="No scheduled tasks" message="Each scheduled run creates a task in this project."
-          action={project.archivedAt ? undefined : "New scheduled task"} onAction={() => setCreating(true)} />
+        <EmptyState title="还没有定时任务" message="每到指定时间，系统会在这个项目里新建一条任务，交给你选定的成员。"
+          action={project.archivedAt ? undefined : "新建定时任务"} onAction={() => setCreating(true)} />
       )}
-      {creating && <RoutineCreateDialog open companyId={companyId} scheduleProjectId={projectId} onOpenChange={setCreating} />}
+      {creating && <RoutineCreateDialog open companyId={companyId} scheduleProjectId={projectId} onOpenChange={setCreating}
+        initialAgentId={teams.data?.teams.find(t => t.id === project.teamId)?.leadAgentId} />}
     </section>
   );
 }

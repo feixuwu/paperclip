@@ -49,6 +49,65 @@ Valid status values: `planned`, `active`, `achieved`, `cancelled`.
 
 Projects group related issues toward a deliverable. They can be linked to goals and have workspaces (repository/directory configurations).
 
+### Reusable project teams
+
+Board users can associate a project with a team in the same company by passing
+`teamId` on project creation or update. Set it to `null` to unassign the project.
+This does not move past work, grant access or change agent configuration.
+
+| Endpoint | Behavior |
+| --- | --- |
+| `GET /api/companies/{companyId}/project-teams` | Lists the teams and a `canEdit` flag. |
+| `POST /api/companies/{companyId}/project-teams` | Creates a team with `name`, `purpose`, `leadAgentId`, `members` and `steps`. |
+| `PATCH /api/companies/{companyId}/project-teams/{id}` | Accepts `{revision, team}`. A stale revision returns 409. |
+| `DELETE /api/companies/{companyId}/project-teams/{id}` | Requires all projects, including archived ones, to be unassigned first. |
+| `POST /api/companies/{companyId}/projects/{projectId}/team-work` | Starts a reviewed plan with `teamId`, `revision`, a fresh UUID `requestId`, `title`, `brief` and `mode`. Reuse the request ID on retry. Returns `tasks`, `warnings` and, for two-phase teams, `reviewId`. |
+| `GET /api/companies/{companyId}/projects/{projectId}/team-work/reviews` | Lists the signed-in initiator's ideas, current rounds, delivery files, readiness and decision history for this project. |
+| `POST /api/companies/{companyId}/projects/{projectId}/team-work/reviews/{reviewId}` | Accepts `roundId`, `evidence`, `decision` and `feedback` from that initiator. Returns the next tasks and any wakeup warnings. |
+
+Team edits require a board user with agent creation permission or an administrator.
+Each member has `agentId`, `role`, `responsibility` and `managerId`. Only the
+lead has a null manager. Each step has `title`, `agentId`, `instruction` and
+`parallel`. Parallel steps join the previous step's group. The first step
+starts a new group. Launch checks project visibility and task assignment
+permissions for both parties. In a single phase, mode `ordered` creates the entire dependency
+graph before waking its first group. Mode `coordinated` assigns the plan to
+the lead when no return rules exist. With rules, it creates the graph and
+starts with the lead. If the plan lacks a standalone opening lead step,
+the server adds a kickoff task as a prerequisite of the first group.
+
+A step may include one `returnRule` with a `condition` (when to return),
+`pass` (when to proceed), `agentId` (a different team member who submits
+and handles returns), `action` (response instructions) and `maxReturns`
+(an integer from 1 through 10). The step's own `agentId` is its reviewer.
+The task retains the launch-time rule in `executionState.teamReview`.
+The submitter enters `in_review` and the reviewer records a decision with
+a comment via the ordinary task update endpoint. Approval completes the
+step. Requesting changes transfers it to the submitter. Resubmitting a fix
+or a disagreement returns the same task to the reviewer. A further rejection
+after `maxReturns` automatic returns escalates to the responsible human.
+The native review policy counts this last decision, so its `maxReviewRounds`
+is one greater than `maxReturns`.
+
+#### Human review of prototypes and finished products
+
+Set `endsPrototype: true` once on the final step of a complete group, with at
+least one group remaining for production. Both modes create tasks only for
+the current phase. The initiator supplies the idea as the launch brief.
+An existing completed launch can enter prototype review without new tasks
+by reusing its request ID and adding `existingPrototype` with the final
+`taskId` and an optional HTTP(S) `previewUrl`. This requires the same project,
+team and initiator. An agent or a board API key cannot make these decisions.
+
+When `ready` is true, send the current `round.id` as `roundId` and the returned
+`evidence` with the decision. Use `return` with nonempty feedback to repeat
+only the current phase. Use `approve` with feedback or an empty string to
+advance from prototype to production or to mark the finished product ready
+for release. The latter creates no tasks and never publishes the product.
+Every new round uses the team revision saved with the idea. Stale evidence,
+an already processed round or incomplete work returns 409. Read the latest
+delivery before retrying.
+
 ### List Projects
 
 ```

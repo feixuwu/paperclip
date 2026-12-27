@@ -164,6 +164,89 @@ Coordinator Recents lets you pin tasks, agent chats, and projects above More.
 The pin button appears on the current row or when a row is hovered or focused
 with the keyboard. Shortcuts share the saved order with pinned pages and stay
 available as Recents changes.
+**Projects** is the default company home unless Responsibilities is enabled.
+The project desk shows the responsible team, current work, review requests and
+completion counts for the operator's visible, unarchived tasks. Cancelled work
+does not count toward completion. Open a project to see the current work in
+the flow diagram. The completion count opens a searchable list of deliveries.
+Selecting a step, a project sidebar task or a linked document preserves the
+diagram. Turn on **跟随执行进度** to keep the current step selected as work
+changes hands. A manual selection or edit pauses following without pausing the
+agents. The selected live step shows its start time and latest recorded
+activity, with a warning when the runtime detects prolonged silence.
+The archive keeps the original tasks and their documents. Returning
+from the archive restores the previously selected task and document while the
+project remains open. The project page also shows the current organization
+when several are available. Returning to the home URL restores the selection.
+
+**Teams** manages reusable groups of agents within one company. Each team
+has one lead, team-specific roles and reporting lines, and an ordered set of
+steps. A project can be unassigned or assigned to one team. Teams can serve
+multiple projects. These settings do not change global agent managers,
+project access, existing tasks or existing schedules. Changing a team creates
+a new revision. A launch captures the instructions from the reviewed revision.
+New individual project tasks and schedules default to the lead when available.
+
+The team overview shows the lead, the opening work, parallel branches and the
+final handoff. Select a step to see its instructions, prerequisites, peers and
+successors. Select its owner to see their reporting line and return to any of
+their steps. The link preserves the selected step within that team revision.
+The project links open the actual task history, including any extra rounds the
+lead arranged during execution.
+
+In the editor, drop a step above, onto the middle of, or below another card
+to run it before, alongside or after that group. The position menu offers
+the same choices. Drag a member onto a new manager or use the reporting
+selector. Removing someone leaves their steps in the draft for reassignment.
+Draft changes can be undone before saving.
+
+The team editor can request an AI draft through a private task assigned to an
+existing agent. The agent receives the goal and the company candidate directory
+and uses its configured runtime and budget. Review and save the draft to create
+the team. Reopen the AI team designer to continue from a recent private draft.
+The personal task inbox is separate from the project count. Import only
+selects existing members and cannot hire agents or modify their permissions.
+
+Select a step to add a return condition, or click its return path to edit
+the outcome labels, submitter, response instructions and return limit.
+The submitter provides evidence and the step owner reviews it. Requesting
+changes sends the same task back. The submitter can fix it or explain a
+disagreement and resubmit it for another check. A reviewer decision drives
+the transition. Free text in a report does not constitute a decision.
+
+Each branch permits one to ten automatic returns. After the last resubmission,
+another rejection holds the task for its responsible human. The human can
+accept the result or explicitly start a new round in the project inspector.
+Parallel checks keep separate counters and must all finish before the next group.
+
+Teams that make prototypes can put a human review between two complete
+groups in team settings. The diagram then shows three places for the
+initiator to participate. Submitting the idea from the project starts only
+the prototype tasks. The initiator can inspect the delivery and either
+return it with feedback for a fresh prototype or accept it to start production.
+At the final review, a return repeats production from the accepted prototype.
+Acceptance marks the product ready to release without publishing it.
+Internal testing and review loops stay within each phase. The project keeps
+the original idea, team revision, previous tasks, feedback and decisions.
+
+On single-phase teams without return conditions, a coordinated launch gives the lead the brief
+and team plan to delegate. Plans with return conditions create the dependency
+graph at launch in both modes so each check carries its reviewed policy.
+In coordinated mode the lead opens the work before the rest of the graph.
+The project launcher directs the lead to continue routine work,
+repairs, retesting and delivery within the authorized scope and budget,
+check for existing work, and request a decision only once when new authority
+or a mandatory approval is required. Operators can
+resolve confirmations and linked approvals in the project inspector. A
+confirmation that targets a specific document revision opens that revision
+in the same pane. The decision endpoint handles the configured continuation.
+The diagram uses dated decision records and actual child tasks to show the
+handoff. Independent requests keep their own status and require their own
+explicit decisions. Automatic dispatch creates an explicit task per step, with parallel
+steps sharing prerequisites. The next group waits for all prerequisite tasks.
+A human decision described in free text still needs an actual confirmation
+request from the responsible agent.
+
 In **Projects**, each project row also lets you pin or unpin its sidebar
 shortcut without opening the project. Project star and join/leave controls appear
 only in the Classic workspace.

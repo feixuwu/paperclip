@@ -4,6 +4,7 @@ import { useCoordinatorAttentionCount } from "@/hooks/useCoordinatorAttentionCou
 import { NavLink, useLocation } from "@/lib/router";
 import {
   House,
+  Folder,
   CircleCheck,
   SquarePen,
   Users,
@@ -63,13 +64,15 @@ export function MobileBottomNav({ visible }: MobileBottomNavProps) {
   // tracks the live count, so the bar stays evenly divided in every mix.
   const items = useMemo<MobileNavItem[]>(
     () => coordinatorWorkspaceEnabled ? [
+      { type: "link", to: "/projects", label: "项目", icon: Folder },
+      { type: "link", to: "/teams", label: "团队", icon: Users },
       ...(responsibilitiesHome
         ? [{ type: "link", to: homePath, label: "Home", icon: House } as MobileNavItem]
         : []),
-      { type: "link", to: "/chats", label: "Chat", icon: MessageCircle },
-      { type: "link", to: "/issues", label: "Tasks", icon: CircleCheck },
-      { type: "link", to: "/decisions", label: "Inbox", icon: Inbox, badge: attentionCount },
-      { type: "action", label: "New task", icon: SquarePen, onClick: () => openNewIssue() },
+      { type: "link", to: "/chats", label: "对话", icon: MessageCircle },
+      { type: "link", to: "/issues", label: "任务", icon: CircleCheck },
+      { type: "link", to: "/decisions", label: "收件箱", icon: Inbox, badge: attentionCount },
+      { type: "action", label: "新建", icon: SquarePen, onClick: () => openNewIssue() },
     ] : !agentChatEnabled && !combinedInboxTasksEnabled ? [
       { type: "link", to: homePath, label: "Home", icon: House },
       { type: "link", to: "/issues", label: "Tasks", icon: CircleCheck },

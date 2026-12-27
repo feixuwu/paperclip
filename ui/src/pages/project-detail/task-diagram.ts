@@ -1,6 +1,13 @@
 import type { TaskFlowItem } from "@/lib/project-task-flow";
 
-export type DiagramNode = { id: string; item: TaskFlowItem; returning: boolean };
+export type DecisionStep = {
+  id: string;
+  issueId: string;
+  title: string;
+  state: "approved" | "pending" | "rejected";
+  at: Date;
+};
+export type DiagramNode = { id: string; item: TaskFlowItem; returning: boolean; decision?: DecisionStep };
 export type DiagramLink = { from: string[]; to: string[]; kind: "relation" | "sequence" };
 export type DiagramGroup = { layers: DiagramNode[][]; links: DiagramLink[]; count: number };
 
@@ -62,7 +69,7 @@ function consecutive(previous: TaskFlowItem[], current: TaskFlowItem[]) {
 
 /** Build a view of the already scoped index. Neither order nor a return node
  * modifies the task or the server's execution dependencies. */
-export function taskDiagrams(flow: TaskFlowItem[]) {
+export function taskDiagrams(flow: TaskFlowItem[], decision?: DecisionStep) {
   const items = new Map(flow.map(item => [item.task.id, item]));
   const positions = new Map(flow.map((item, i) => [item.task.id, i]));
   const children = new Map<string, TaskFlowItem[][]>();
@@ -93,7 +100,7 @@ export function taskDiagrams(flow: TaskFlowItem[]) {
     const { task, parent } = item;
     const id = task.id;
     nodes.push({ id, item, returning: false });
-    const receives = item.total > 0 && (task.status === "done" || task.status === "in_review" ||
+    const receives = item.total > 0 && (decision?.issueId === id || task.status === "done" || task.status === "in_review" ||
       task.blockedBy?.some(dep => items.has(dep.id) && descendant(id, dep.id)));
     exits.set(id, receives ? `return:${id}` : id);
     if (receives) {
@@ -129,6 +136,26 @@ export function taskDiagrams(flow: TaskFlowItem[]) {
     }
   }
   for (const [parent, batches] of children) {
+    // A confirmation is a dated event on the dispatcher's task. Only place
+    // it between batches when their actual timestamps establish that order.
+    // Keep all explicit dependency edges intact.
+    if (decision?.issueId === parent) {
+      const at = decision.at.getTime();
+      const index = batches.findIndex(batch => batch.some(({ task }) =>
+        !task.completedAt || new Date(task.completedAt).getTime() > at));
+      const split = index < 0 ? batches.length : index;
+      const next = batches[split];
+      if (!next || next.every(({ task }) => task.createdAt && new Date(task.createdAt).getTime() >= at)) {
+        const id = "decision:" + decision.id;
+        nodes.push({ id, item: items.get(parent)!, returning: false, decision });
+        join(parent, id);
+        const before = batches[split - 1] ?? [];
+        links.push({ from: before.length ? before.map(t => exits.get(t.task.id)!) : [parent], to: [id], kind: "sequence" });
+        links.push({ from: [id], to: next?.map(t => t.task.id) ?? [exits.get(parent)!], kind: "sequence" });
+        before.forEach(item => outgoing.add(item.task.id));
+        next?.forEach(item => incoming.add(item.task.id));
+      }
+    }
     // Adjacent batches only get a dotted time arrow when the last member
     // finished before the next batch started. Never infer this from IDs.
     for (let i = 1; i < batches.length; i++) {
@@ -163,7 +190,7 @@ export function taskDiagrams(flow: TaskFlowItem[]) {
     const index = component.get(root)!;
     groupFor.set(node.item.task.id, index);
     const group = groups[index];
-    if (!node.returning) group.count++;
+    if (!node.returning && !node.decision) group.count++;
     (group.layers[rank.get(node.id)!] ??= []).push(node);
   }
   for (const link of links) groups[component.get(find(link.from[0]))!].links.push(link);

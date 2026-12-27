@@ -77,13 +77,18 @@ describe("company routes", () => {
     );
   });
 
+  it("scopes the new team editor to the active company, separately from catalog imports", () => {
+    expect(isBoardPathWithoutPrefix("/teams")).toBe(true);
+    expect(applyCompanyPrefix("/teams?team=one", "PAP")).toBe("/PAP/teams?team=one");
+    expect(applyCompanyPrefix("/PAP/teams?team=one", "PAP")).toBe("/PAP/teams?team=one");
+  });
+
   // Regression for PAP-10257: Team Catalog navigation (auto-select + row/file
   // clicks) produces company-relative `/teams-catalog/<key>` paths. Without
   // `teams-catalog` in the board-route allowlist, `extractCompanyPrefixFromPath`
   // misread the first segment as a company prefix and `useNavigate` skipped the
   // rewrite, dropping the `/PAP/` prefix and crashing into "Company not found".
   it("re-prefixes team catalog routes so navigate preserves the company prefix", () => {
-    expect(isBoardPathWithoutPrefix("/teams")).toBe(false);
     expect(isBoardPathWithoutPrefix("/teams-catalog")).toBe(true);
     expect(isBoardPathWithoutPrefix("/teams-catalog/core-exec-team")).toBe(true);
     expect(extractCompanyPrefixFromPath("/teams-catalog/core-exec-team")).toBeNull();

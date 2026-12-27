@@ -1,0 +1,113 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { MemoryRouter } from "react-router-dom";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Project, TeamPhaseReview } from "@paperclipai/shared";
+import { queryKeys } from "@/lib/queryKeys";
+import { projectTeamsApi, teamReviewsKey } from "@/api/projectTeams";
+import { TeamAcceptance } from "./TeamAcceptance";
+
+vi.mock("@/lib/router", async () => import("react-router-dom"));
+vi.mock("@/context/ToastContext",()=>({useToastActions:()=>({pushToast:vi.fn()})}));
+
+const project = {id:"city",companyId:"studio",name:"Test"} as Project;
+const key = [...teamReviewsKey(project.companyId,project.id),"owner"];
+const initial:TeamPhaseReview = {
+  id:"review",title:"Demo",idea:"Try a short match",teamRevision:3,ready:true,missing:false,completed:1,
+  history:[],files:[{name:"index.html",id:"html",sha256:"abc"}],evidence:"a".repeat(64),
+  round:{id:"v1",number:1,phase:"prototype",tasks:[{id:"demo",identifier:"APP-1"}]},
+};
+let host:HTMLDivElement, root:Root, client:QueryClient;
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+  client = new QueryClient({defaultOptions:{queries:{staleTime:Infinity,retry:false}}});
+  client.setQueryData(queryKeys.auth.session,{user:{id:"owner"}});
+  vi.spyOn(projectTeamsApi,"reviews").mockResolvedValue([]);
+  vi.spyOn(projectTeamsApi,"decide").mockResolvedValue({tasks:[],warnings:[]});
+});
+afterEach(() => {
+  act(() => root.unmount());
+  host.remove();
+  client.clear();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+function view(review:TeamPhaseReview){
+  client.setQueryData(key,[review]);
+  act(()=>root.render(<MemoryRouter><QueryClientProvider client={client}>
+    <TeamAcceptance project={project}/>
+  </QueryClientProvider></MemoryRouter>));
+}
+const button = (text:string)=>Array.from(document.querySelectorAll("button")).find(b=>b.textContent===text)!;
+const feedback = ()=>document.querySelector<HTMLTextAreaElement>('[aria-label="验收意见"]')!;
+function fill(value:string){
+  const el = feedback();
+  act(()=>{
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,"value")!.set!.call(el,value);
+    el.dispatchEvent(new Event("input",{bubbles:true}));
+  });
+}
+
+describe("project human review",()=>{
+  it("does not offer a verdict while work is in progress",()=>{
+    view({...initial,ready:false,completed:0});
+    expect(host.textContent).toContain("原型制作中");
+    expect(button("验收原型")).toBeUndefined();
+    expect(projectTeamsApi.decide).not.toHaveBeenCalled();
+  });
+
+  it("restores the owner's draft for a reopened review without submitting any verdict",()=>{
+    view({...initial,round:{...initial.round,feedback:"请放慢节奏"}});
+    act(()=>button("验收原型").click());
+    expect(feedback().value).toBe("请放慢节奏");
+    expect(button("退回重做原型").disabled).toBe(false);
+    expect(projectTeamsApi.decide).not.toHaveBeenCalled();
+  });
+
+  it("preserves feedback and blocks stale decisions until the owner checks the latest delivery",async()=>{
+    view(initial);
+    act(()=>button("验收原型").click());
+    fill("  ");
+    expect(button("退回重做原型").disabled).toBe(true);
+    fill("  换一种玩法  ");
+    const changed = {...initial,evidence:"b".repeat(64)};
+    await act(async()=>{
+      client.setQueryData(key,[changed]);
+      await new Promise(resolve=>setTimeout(resolve,10));
+    });
+    expect(feedback().value.trim()).toBe("换一种玩法");
+    expect(button("退回重做原型").disabled).toBe(true);
+    expect(button("通过，开始正式制作").disabled).toBe(true);
+    act(()=>button("已核对新版").click());
+    await act(async()=>button("退回重做原型").click());
+    expect(projectTeamsApi.decide).toHaveBeenCalledWith("studio","city","review",{
+      decision:"return",feedback:"换一种玩法",roundId:"v1",evidence:changed.evidence,
+    });
+  });
+
+  it("returns a product to production and keeps the accepted prototype visible",async()=>{
+    view({...initial,history:[{...initial.round,decision:"approve",feedback:"就按这个做"}],
+      round:{...initial.round,id:"build",phase:"production"}});
+    expect(host.textContent).toContain("原型 · 第 1 轮 · 通过");
+    act(()=>button("发布前验收").click());
+    expect(button("退回重做原型")).toBeUndefined();
+    expect(button("通过发布前验收").disabled).toBe(false);
+    fill("改进移动端体验");
+    await act(async()=>button("退回正式制作").click());
+    expect(projectTeamsApi.decide).toHaveBeenCalledWith("studio","city","review",{
+      decision:"return",feedback:"改进移动端体验",roundId:"build",evidence:initial.evidence,
+    });
+  });
+
+  it("shows final acceptance without offering to publish or decide again",()=>{
+    view({...initial,ready:false,round:{...initial.round,phase:"production",decision:"approve"}});
+    expect(host.textContent).toContain("发布前验收已通过，尚未发布");
+    expect(button("发布前验收")).toBeUndefined();
+    expect(projectTeamsApi.decide).not.toHaveBeenCalled();
+  });
+});

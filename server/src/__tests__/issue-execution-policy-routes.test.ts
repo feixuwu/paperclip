@@ -3,7 +3,7 @@ import request from "supertest";
 import { getTableName, type SQL } from "drizzle-orm";
 import { PgDialect } from "drizzle-orm/pg-core";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { normalizeIssueExecutionPolicy } from "../services/issue-execution-policy.ts";
+import { initialTeamReviewState, normalizeIssueExecutionPolicy } from "../services/issue-execution-policy.ts";
 
 const mockIssueService = vi.hoisted(() => ({
   getById: vi.fn(),
@@ -747,6 +747,44 @@ describe("issue execution policy routes", () => {
       details: { code: "invalid_review_interaction" },
     });
     expect(mockIssueService.update).not.toHaveBeenCalled();
+  });
+
+  it("routes a real review PATCH to the configured team member and wakes the original reviewer on resubmission", async () => {
+    const actor = "33333333-3333-4333-8333-333333333333";
+    const peer = "44444444-4444-4444-8444-444444444444";
+    const stageId = "11111111-1111-4111-8111-111111111111";
+    const policy = normalizeIssueExecutionPolicy({
+      maxReviewRounds:3,stages:[{id:stageId,type:"review",participants:[{type:"agent",agentId:actor}]}],
+    })!;
+    const marker = {stageId, reviewerAgentId:actor,agentId:peer,condition:"不通过",pass:"通过",action:"修复",maxReturns:2};
+    const issue = {
+      id:"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",companyId:"company-1",assigneeAgentId:actor,
+      assigneeUserId:null, createdByUserId:"local-board",identifier:"PAP-1101",title:"Team check",
+      status:"in_review",executionPolicy:policy,
+      executionState:{...initialTeamReviewState(marker),status:"pending",currentStageId:stageId,
+        currentStageIndex:0,currentStageType:"review",currentParticipant:{type:"agent",agentId:actor,userId:null}},
+    };
+    mockIssueService.getById.mockResolvedValue(issue);
+    mockIssueService.update.mockImplementation(async (_id:string,patch:Record<string,unknown>)=>({...issue,...patch,updatedAt:new Date()}));
+    mockIssueService.addComment.mockResolvedValue({id:"comment-1",issueId:issue.id,body:"复现失败",authorAgentId:actor,createdAt:new Date()});
+    const peerRun = "66666666-6666-4666-8666-666666666666";
+    const asAgent = (agentId:string)=>createApp({type:"agent",agentId,companyId:"company-1",
+      runId:agentId === peer ? peerRun : "55555555-5555-4555-8555-555555555555"});
+    const res = await request(await asAgent(actor)).patch("/api/issues/"+issue.id)
+      .send({status:"in_progress",comment:"复现失败"});
+    expect(res.status,JSON.stringify(res.body)).toBe(200);
+    expect(res.body).toMatchObject({assigneeAgentId:peer,status:"in_progress",executionState:{teamReview:marker,changesRequestedCount:1}});
+    expect(mockHeartbeatService.wakeup).toHaveBeenCalledWith(peer,expect.objectContaining({reason:"execution_changes_requested"}));
+    mockIssueService.getById.mockResolvedValue({...issue,...res.body});
+    // The second write belongs to the new executor's own heartbeat.
+    mockDbSelectWhere.mockImplementation(() => {
+      const rows = Promise.resolve([{id:peerRun,companyId:issue.companyId,agentId:peer,contextSnapshot:{issueId:issue.id},permissions:null}]);
+      return {for:()=>rows,then:rows.then.bind(rows),orderBy:async()=>[]};
+    });
+    const again = await request(await asAgent(peer)).patch("/api/issues/"+issue.id).send({status:"in_review"});
+    expect(again.status,JSON.stringify(again.body)).toBe(200);
+    expect(again.body).toMatchObject({assigneeAgentId:actor,status:"in_review",executionState:{teamReview:marker,changesRequestedCount:1}});
+    expect(mockHeartbeatService.wakeup).toHaveBeenCalledWith(actor,expect.objectContaining({reason:"execution_review_requested"}));
   });
 
   it("allows an agent-authored in_review transition with a typed execution participant", async () => {

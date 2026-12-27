@@ -16,6 +16,19 @@ const pair = (n: number, time: number) => [0, 1].map(i => row(`review${n+i}`, n+
 }));
 
 describe("task diagram", () => {
+  it("keeps a confirmation on the diagram between assessment and development, including while dispatch is pending", () => {
+    const main = row("producer", 1, { status: "in_progress" });
+    const estimate = row("estimate", 2, { parentId: main.id, completedAt: new Date(10) });
+    const approval = { id: "confirm", issueId: main.id, title: "立项", state: "approved" as const, at: new Date(20) };
+    const build = row("build", 3, { parentId: main.id, createdAt: new Date(30), status: "in_progress" });
+    const test = row("qa", 4, { parentId: main.id, createdAt: new Date(30), status: "blocked", blockedBy: blockers("build") });
+    const stages = (tasks: ProjectTaskRow[]) => taskDiagrams(buildTaskFlow(tasks), approval)
+      .groups[0].layers.map(layer => layer.map(n => n.id));
+    expect(stages([main, estimate])).toEqual([["producer"], ["estimate"], ["decision:confirm"], ["return:producer"]]);
+    expect(stages([main, estimate, build, test])).toEqual([
+      ["producer"], ["estimate"], ["decision:confirm"], ["build"], ["qa"], ["return:producer"],
+    ]);
+  });
   it("forks and joins actual parallel rounds, distinguishes chronology, and reuses the dispatcher for the handoff", () => {
     const { groups } = taskDiagrams(buildTaskFlow([
       row("brief", 1, { status: "in_review" }),

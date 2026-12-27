@@ -2,14 +2,19 @@ import { randomUUID } from "node:crypto";
 import express from "express";
 import request from "supertest";
 import { eq } from "drizzle-orm";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { activityLog, companies, companyMemberships, createDb, environments, goals, issues, projectAccessMembers, projectGoals, projects, projectWorkspaces } from "@paperclipai/db";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import * as assignment from "../services/issue-assignment-wakeup.js";
+import {
+  activityLog, agents, companies, companyMemberships, createDb, environments, goals, issueRelations,
+  issues, projectAccessMembers, projectGoals, projects, projectTeams, projectWorkspaces,
+} from "@paperclipai/db";
 import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
 import { errorHandler } from "../middleware/index.js";
 import { projectRoutes } from "../routes/projects.js";
+import { applyIssueExecutionPolicyTransition, normalizeIssueExecutionPolicy, parseIssueExecutionState } from "../services/issue-execution-policy.js";
 
 const embeddedPostgresSupport = await getEmbeddedPostgresTestSupport();
 const describeEmbeddedPostgres = embeddedPostgresSupport.supported ? describe : describe.skip;
@@ -55,9 +60,13 @@ describeEmbeddedPostgres("project list archived route defaults", () => {
   }, 120_000);
 
   afterEach(async () => {
+    vi.restoreAllMocks();
     await db.delete(activityLog);
     await db.delete(companyMemberships);
+    await db.delete(issues);
     await db.delete(projects);
+    await db.delete(projectTeams);
+    await db.delete(agents);
     await db.delete(companies);
   });
 
@@ -89,6 +98,290 @@ describeEmbeddedPostgres("project list archived route defaults", () => {
 
     return { activeProjectId, archivedProjectId, companyId };
   }
+
+  it("isolates teams, changes future plans only, and dispatches a dependency graph once", async () => {
+    const { companyId, activeProjectId } = await seed();
+    const other = await seed();
+    const app = createApp(db, boardActor(companyId));
+    const [lead, writer, outsider] = await db.insert(agents).values([
+      { companyId, name: "Lead" }, { companyId, name: "Writer" }, { companyId: other.companyId, name: "Elsewhere" },
+    ]).returning();
+    const base = `/api/companies/${companyId}`;
+    const teamPath = base + "/project-teams";
+    const team = {
+      name: "Studio", purpose: "Ship a prototype", leadAgentId: lead.id,
+      members: [{agentId: lead.id, role: "Lead", responsibility: "Lead work", managerId: null},
+        {agentId: writer.id, role: "Writer", responsibility: "Write", managerId: lead.id}],
+      steps: [
+        { title: "Research", agentId: lead.id, instruction: "Read references", parallel: false },
+        { title: "Outline", agentId: writer.id, instruction: "Sketch", parallel: true },
+        { title: "Review", agentId: lead.id, instruction: "Review work", parallel: false },
+      ],
+    };
+    await request(app).post(teamPath).send({...team, members:[...team.members,
+      {agentId: outsider.id, managerId:lead.id, role:"Guest", responsibility:""}]}).expect(422);
+    const { body: saved } = await request(app).post(teamPath).send(team).expect(201);
+    await request(app).post(teamPath).send(team).expect(409);
+    const foreign = createApp(db, boardActor(other.companyId));
+    await request(foreign).patch("/api/projects/" + other.activeProjectId).send({teamId: saved.id}).expect(404);
+    await request(app).patch("/api/projects/" + activeProjectId).send({teamId:saved.id}).expect(200);
+    const created = await request(app).post(base + "/projects").send({ name: "Second", teamId: saved.id }).expect(201);
+    expect(created.body.teamId).toBe(saved.id);
+    await request(app).delete(teamPath + "/" + saved.id).expect(409);
+    const wake = vi.spyOn(assignment, "queueIssueAssignmentWakeup").mockImplementation(() => undefined);
+    const start = base + "/projects/" + activeProjectId + "/team-work";
+    const input = {teamId:saved.id, revision:1, requestId:randomUUID(), mode:"ordered", title:"Pilot", brief:"Build demo"};
+    const result = await request(app).post(start).send(input).expect(201);
+    expect(result.body.tasks).toHaveLength(3);
+    const replay = await request(app).post(start).send(input).expect(200);
+    expect(replay.body.tasks).toEqual(result.body.tasks);
+    expect(wake).toHaveBeenCalledTimes(2);
+    const [research, outline, review] = result.body.tasks;
+    const blockers = await db.select().from(issueRelations).where(eq(issueRelations.relatedIssueId, review.id));
+    expect(blockers.map(b => b.issueId).sort()).toEqual([research.id, outline.id].sort());
+    const edited = await request(app).patch(teamPath + "/" + saved.id)
+      .send({revision:1,team:{...team,purpose:"Different work"}}).expect(200);
+    expect(edited.body.revision).toBe(2);
+    await request(app).post(start).send({...input,requestId:randomUUID()}).expect(409);
+    const rows = await db.select().from(issues).where(eq(issues.projectId, activeProjectId));
+    expect(rows.filter(i => i.status === "blocked")).toHaveLength(1);
+    expect(rows.every(i => i.description?.includes("Ship a prototype"))).toBe(true);
+  });
+
+  it("freezes parallel review paths, hands back only the failed check and caps repeated disagreements", async () => {
+    const {companyId,activeProjectId} = await seed();
+    const app = createApp(db,boardActor(companyId));
+    const people = await db.insert(agents).values(["制作人","主程","测试","试玩"].map(name=>({companyId,name}))).returning();
+    const [producer,engineer,qa,player] = people;
+    const team = {name:"Review studio",purpose:"Prototype",leadAgentId:producer.id,
+      members:people.map(a=>({agentId:a.id,role:a.name,responsibility:"",managerId:a===producer ? null : producer.id})),
+      steps:[
+        {agentId:producer.id,title:"开场",instruction:"准备",parallel:false},
+        {agentId:qa.id,title:"检查",instruction:"检查版本",parallel:false,
+          returnRule:{condition:"测试未通过",action:"修复并自测",pass:"通过",agentId:engineer.id,maxReturns:10}},
+        {agentId:player.id,title:"试玩",instruction:"盲玩",parallel:true,
+          returnRule:{condition:"有意见",action:"决定是否采纳",pass:"体验合格",agentId:producer.id,maxReturns:1}},
+        {agentId:producer.id,title:"交付",instruction:"提供链接",parallel:false},
+      ]};
+    const base = "/api/companies/"+companyId;
+    const {body:saved} = await request(app).post(base+"/project-teams").send(team).expect(201);
+    await request(app).patch("/api/projects/"+activeProjectId).send({teamId:saved.id}).expect(200);
+    const wake = vi.spyOn(assignment,"queueIssueAssignmentWakeup").mockImplementation(()=>undefined);
+    for (const mode of ["ordered","coordinated"]) {
+      const start = base+"/projects/"+activeProjectId+"/team-work";
+      const input = {teamId:saved.id,revision:1,requestId:randomUUID(),mode,title:"Demo",brief:"Build"};
+      const {body} = await request(app).post(start).send(input).expect(201);
+      expect((await request(app).post(start).send(input).expect(200)).body.tasks).toEqual(body.tasks);
+      expect(body.tasks).toHaveLength(4);
+      const [,test,trial,end] = body.tasks;
+      const deps = await db.select().from(issueRelations).where(eq(issueRelations.relatedIssueId,end.id));
+      expect(deps.map(r=>r.issueId).sort()).toEqual([test.id,trial.id].sort());
+      for (const [id,reviewer,target,limit] of [[test.id,qa,engineer,10],[trial.id,player,producer,1]] as const) {
+        const [issue] = await db.select().from(issues).where(eq(issues.id,id));
+        expect(issue.assigneeAgentId).toBe(target.id);
+        expect(issue.status).toBe("blocked");
+        const policy = normalizeIssueExecutionPolicy(issue.executionPolicy)!;
+        expect(policy.maxReviewRounds).toBe(limit+1);
+        let current = {...issue,status:"in_progress"};
+        function decide(actor:string,status:string,comment:string) {
+          const transition = applyIssueExecutionPolicyTransition({issue:current,policy,actor:{agentId:actor},
+            requestedStatus:status,requestedAssigneePatch:{},commentBody:comment});
+          current = {...current,status,...transition.patch};
+          return transition;
+        }
+        decide(target.id,"done","提交可测版本");
+        expect(current.assigneeAgentId).toBe(reviewer.id);
+        expect(current.status).toBe("in_review");
+        const initial = current;
+        for (let n=1;n<=limit;n++) {
+          expect(decide(reviewer.id,"in_progress","发现问题，有证据").decision?.outcome).toBe("changes_requested");
+          expect(current.assigneeAgentId).toBe(target.id);
+          expect(parseIssueExecutionState(current.executionState)?.changesRequestedCount).toBe(n);
+          decide(target.id,"in_review","已修复，或有异议请核实");
+          expect(current.assigneeAgentId).toBe(reviewer.id);
+          expect(current.status).toBe("in_review");
+        }
+        const last = current;
+        decide(reviewer.id,"in_progress","仍未通过");
+        expect(current.assigneeAgentId).toBeNull();
+        expect(current.assigneeUserId).toBe("user-1");
+        expect(current.status).toBe("in_review");
+        expect(()=>decide(target.id,"done","再提交")).toThrow();
+        const manual = (status:string) => applyIssueExecutionPolicyTransition({issue:current,policy,actor:{userId:"user-1"},
+          allowBoardOverride:true,requestedStatus:status,requestedAssigneePatch:{},commentBody:"人工核对证据"});
+        expect(manual("done").decision?.outcome).toBe("approved");
+        expect(manual("in_progress").patch).toMatchObject({status:"in_progress",assigneeAgentId:target.id,
+          executionState:{status:"changes_requested",changesRequestedCount:0,teamReview:{maxReturns:limit}}});
+        current = last;
+        expect(decide(reviewer.id,"done","复核通过").decision?.outcome).toBe("approved");
+        expect(current.status).toBe("done");
+        expect(parseIssueExecutionState(current.executionState)?.teamReview?.reviewerAgentId).toBe(reviewer.id);
+        expect(parseIssueExecutionState(current.executionState)?.changesRequestedCount).toBe(limit);
+        current = initial;
+        expect(()=>applyIssueExecutionPolicyTransition({issue:current,policy:{...policy,maxReviewRounds:50},
+          actor:{agentId:reviewer.id},requestedAssigneePatch:{}})).toThrow();
+      }
+    }
+    expect(wake).toHaveBeenCalledTimes(2);
+  });
+
+  it("waits for the human and repeats only the rejected phase, preserving the original idea and reviewed plan", async () => {
+    const {companyId,activeProjectId:projectId} = await seed();
+    const app = createApp(db,boardActor(companyId));
+    const [lead, maker] = await db.insert(agents).values([{companyId,name:"Lead"},{companyId,name:"Maker"}]).returning();
+    const team = {name:"Human reviews",purpose:"Checkpoints",leadAgentId:lead.id,
+      members:[lead,maker].map(a=>({agentId:a.id,role:a.name,responsibility:"",managerId:a===lead?null:lead.id})),
+      steps:["Idea discussion","Build demo","Manufacture","Package"].map((title,i)=>({
+        title,agentId:i%2?maker.id:lead.id,instruction:"work on "+title,parallel:false,...(i===1?{endsPrototype:true}:{})
+      }))};
+    const base = "/api/companies/"+companyId;
+    const {body:saved} = await request(app).post(base+"/project-teams").send(team).expect(201);
+    await request(app).patch("/api/projects/"+projectId).send({teamId:saved.id}).expect(200);
+    const wake = vi.spyOn(assignment,"queueIssueAssignmentWakeup").mockImplementation(()=>undefined);
+    const root = base+"/projects/"+projectId+"/team-work";
+    const input = {teamId:saved.id,revision:1,requestId:randomUUID(),mode:"coordinated",title:"City",brief:"Invent a new strategy mechanic"};
+    const {body:first} = await request(app).post(root).send(input).expect(201);
+    expect(first.tasks).toHaveLength(2);
+    expect((await request(app).post(root).send(input).expect(200)).body.tasks).toEqual(first.tasks);
+    const current = async () => (await request(app).get(root+"/reviews").expect(200)).body[0];
+    const decide = (review:any,decision:string,feedback:string) => ({
+      roundId:review.round.id,decision,feedback,evidence:review.evidence,
+    });
+    const complete = async (tasks:{id:string}[]) => {
+      for(const t of tasks) await db.update(issues).set({status:"done",completedAt:new Date()}).where(eq(issues.id,t.id));
+    };
+    const open = await current();
+    expect(open).toMatchObject({ready:false,idea:input.brief,round:{phase:"prototype",number:1}});
+    const route = root+"/reviews/"+open.id;
+    await request(app).post(route).send(decide(open,"approve","")).expect(409);
+    await complete(first.tasks);
+    const ready = await current();
+    expect(ready.ready).toBe(true);
+    await request(app).post(route).send(decide(ready,"return","  ")).expect(400);
+    const denied = createApp(db,{...boardActor(companyId),userId:"other"});
+    expect((await request(denied).get(root+"/reviews").expect(200)).body).toHaveLength(0);
+    await request(denied).post(route).send(decide(ready,"approve","")).expect(404);
+    const agent = createApp(db,{type:"agent",agentId:lead.id,companyId,source:"agent_key"});
+    await request(agent).post(route).send(decide(ready,"approve","")).expect(403);
+    await request(app).post(route).send(decide(open,"approve","")).expect(409);
+    const retry = decide(ready,"return","The core mechanic needs a new idea");
+    const {body:redo} = await request(app).post(route).send(retry).expect(201);
+    expect(redo.tasks).toHaveLength(2);
+    expect(redo.tasks[0].id).not.toBe(first.tasks[0].id);
+    expect((await current()).round).toMatchObject({phase:"prototype",number:2});
+    const rows = () => db.select().from(issues).where(eq(issues.projectId,projectId));
+    expect((await rows()).filter(row=>row.description?.includes(retry.feedback))).toHaveLength(2);
+    expect((await rows()).some(row=>row.title.includes("Manufacture"))).toBe(false);
+    await request(app).post(route).send(decide(ready,"approve","")).expect(409);
+    await request(app).patch(base+"/project-teams/"+saved.id).send({revision:1,team:{...team,purpose:"New purpose"}}).expect(200);
+    await complete(redo.tasks);
+    const approve = decide(await current(),"approve","Keep this new mechanic");
+    const concurrent = await Promise.all([0,1].map(()=>request(app).post(route).send(approve)));
+    expect(concurrent.map(r=>r.status).sort()).toEqual([201,409]);
+    const product = concurrent.find(r=>r.status===201)!.body;
+    expect(product.tasks).toHaveLength(2);
+    expect((await current()).round).toMatchObject({phase:"production",number:1});
+    expect((await rows()).filter(r=>r.description?.includes("New purpose"))).toHaveLength(0);
+    await complete(product.tasks);
+    const revise = decide(await current(),"return","Polish the final release");
+    const {body:again} = await request(app).post(route).send(revise).expect(201);
+    expect((await current()).round).toMatchObject({phase:"production",number:2});
+    const all = await rows();
+    expect(all).toHaveLength(8);
+    expect(all.filter(r=>r.title.includes("Idea discussion"))).toHaveLength(2);
+    expect(all.filter(r=>r.title.includes("Manufacture"))).toHaveLength(2);
+    expect(all.filter(r=>r.description?.includes(revise.feedback))).toHaveLength(2);
+    expect(all.filter(r=>r.status==="done")).toHaveLength(6);
+    await complete(again.tasks);
+    const accepted = await request(app).post(route).send(decide(await current(),"approve","Ready")).expect(200);
+    expect(accepted.body.tasks).toEqual([]);
+    expect((await current()).round.decision).toBe("approve");
+    expect((await current()).history).toHaveLength(3);
+    expect(wake).toHaveBeenCalledTimes(4);
+    expect((await rows()).length).toBe(8);
+  });
+
+  it("brings a complete earlier prototype into review without restarting it or treating delivery as approval", async () => {
+    const {companyId,activeProjectId:projectId} = await seed();
+    const app = createApp(db,boardActor(companyId));
+    const [lead] = await db.insert(agents).values({companyId,name:"Lead"}).returning();
+    const step = {title:"Design",agentId:lead.id,instruction:"Make something",parallel:false};
+    const team = {name:"Existing",purpose:"Demo",leadAgentId:lead.id,
+      members:[{agentId:lead.id,role:lead.name,responsibility:"",managerId:null}],
+      steps:[step,{...step,title:"Deliver the demo"}]};
+    const base = "/api/companies/"+companyId;
+    const {body:saved} = await request(app).post(base+"/project-teams").send(team).expect(201);
+    await request(app).patch("/api/projects/"+projectId).send({teamId:saved.id}).expect(200);
+    const wake = vi.spyOn(assignment,"queueIssueAssignmentWakeup").mockImplementation(()=>undefined);
+    const root = base+"/projects/"+projectId+"/team-work";
+    const input = {teamId:saved.id,revision:1,requestId:randomUUID(),mode:"ordered",title:"City",brief:"Run a quick match"};
+    const {body:old} = await request(app).post(root).send(input).expect(201);
+    const revised = {...team,steps:[step,{...team.steps[1],endsPrototype:true},{...step,title:"Produce"}]};
+    await request(app).patch(base+"/project-teams/"+saved.id).send({revision:1,team:revised}).expect(200);
+    const existingPrototype = {taskId:old.tasks[1].id,previewUrl:"http://127.0.0.1:3219/"};
+    const adoption = {...input,revision:2,existingPrototype};
+    await request(app).post(root).send(adoption).expect(409);
+    await db.update(issues).set({status:"done",completedAt:new Date()}).where(eq(issues.projectId,projectId));
+    await request(app).post(root).send({...adoption,requestId:randomUUID()}).expect(404);
+    await request(app).post(root).send({...adoption,existingPrototype:{taskId:old.tasks[0].id}}).expect(404);
+    const {body:accepted} = await request(app).post(root).send(adoption).expect(201);
+    expect(accepted.tasks).toEqual(old.tasks);
+    await request(app).post(root).send(adoption).expect(200);
+    const {body:reviews} = await request(app).get(root+"/reviews").expect(200);
+    expect(reviews).toHaveLength(1);
+    expect(reviews[0]).toMatchObject({ready:true,completed:2,history:[],round:{phase:"prototype",previewUrl:existingPrototype.previewUrl}});
+    expect(reviews[0].round.decision).toBeUndefined();
+    expect(wake).toHaveBeenCalledTimes(1);
+    expect(await db.select().from(issues).where(eq(issues.projectId,projectId))).toHaveLength(2);
+  });
+
+  it("requires an editor and only wakes the lead for coordinated work, retaining the accepted revision", async () => {
+    const { companyId, activeProjectId } = await seed();
+    const app = createApp(db, boardActor(companyId));
+    const reader = createApp(db, {
+      type: "board", userId: "viewer", source: "session", isInstanceAdmin: false, companyIds: [companyId],
+      memberships: [{ companyId, membershipRole: "member", status: "active" }],
+    });
+    const [lead, reviewer] = await db.insert(agents).values([
+      { companyId, name: "Producer" }, { companyId, name: "Reviewer" },
+    ]).returning();
+    const team = {
+      name: "Studio", purpose: "Test the loop", leadAgentId: lead.id,
+      members: [
+        { agentId: lead.id, role: "Lead", responsibility: "Prepare plan", managerId: null },
+        { agentId: reviewer.id, role: "Review", responsibility: "Verify", managerId: lead.id },
+      ],
+      steps: [{ title: "Second opinion", agentId: reviewer.id, instruction: "Try the demo", parallel: false }],
+    };
+    const base = `/api/companies/${companyId}`;
+    const teams = base + "/project-teams";
+    await request(reader).post(teams).send(team).expect(403);
+    const { body: saved } = await request(app).post(teams).send(team).expect(201);
+    const view = await request(reader).get(teams).expect(200);
+    expect(view.body.canEdit).toBe(false);
+    await request(reader).delete(teams + "/" + saved.id).expect(403);
+    const project = "/api/projects/" + activeProjectId;
+    await request(app).patch(project).send({ teamId: saved.id }).expect(200);
+    const wake = vi.spyOn(assignment, "queueIssueAssignmentWakeup").mockImplementation(() => undefined);
+    const start = base + "/projects/" + activeProjectId + "/team-work";
+    const input = { teamId: saved.id, revision: 1, requestId: randomUUID(), mode: "coordinated", title: "Pilot", brief: "Validate" };
+    await db.update(agents).set({ status: "paused" }).where(eq(agents.id, reviewer.id));
+    await request(app).post(start).send(input).expect(409);
+    expect(wake).not.toHaveBeenCalled();
+    await db.update(agents).set({ status: "idle" }).where(eq(agents.id, reviewer.id));
+    const { body } = await request(app).post(start).send(input).expect(201);
+    expect(body.tasks).toHaveLength(1);
+    expect(wake).toHaveBeenCalledOnce();
+    const [task] = await db.select().from(issues).where(eq(issues.projectId, activeProjectId));
+    expect(task.assigneeAgentId).toBe(lead.id);
+    expect(task.description).toContain("Try the demo");
+    await request(app).patch(project).send({ teamId: null }).expect(200);
+    await request(app).delete(teams + "/" + saved.id).expect(200);
+    const [unchanged] = await db.select().from(issues).where(eq(issues.id, task.id));
+    expect(unchanged.description).toBe(task.description);
+    const events = await db.select().from(activityLog).where(eq(activityLog.entityId, saved.id));
+    expect(events.map(row => row.action).sort()).toEqual(["project_team.created", "project_team.deleted"]);
+  });
 
   it("omits archived projects by default", async () => {
     const { activeProjectId, archivedProjectId, companyId } = await seed();

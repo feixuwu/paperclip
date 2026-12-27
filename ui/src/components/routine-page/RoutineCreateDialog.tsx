@@ -23,12 +23,14 @@ export function RoutineCreateDialog({
   onOpenChange,
   folderId = null,
   scheduleProjectId,
+  initialAgentId,
 }: {
   companyId: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   folderId?: string | null;
   scheduleProjectId?: string;
+  initialAgentId?: string;
 }) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
@@ -39,9 +41,10 @@ export function RoutineCreateDialog({
     ...EMPTY_ROUTINE_FORM_DRAFT,
     ...(scheduleProjectId ? {
       projectId: scheduleProjectId,
+      assigneeAgentId: initialAgentId ?? "",
       schedule: { cronExpression: "0 9 * * 1-5", timezone: localTimezone() },
     } : {}),
-  }), [open, scheduleProjectId]);
+  }), [open, scheduleProjectId, initialAgentId]);
 
   const create = useMutation({
     mutationFn: async (draft: RoutineFormDraft) => {

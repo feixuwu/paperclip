@@ -30,6 +30,9 @@ import { TabFilters } from "../components/TabBar";
 import { ProjectMenu } from "./project-detail/ProjectMenu";
 import { ProjectSchedules } from "./project-detail/ProjectSchedules";
 import { ProjectTasks } from "./project-detail/ProjectTasks";
+import { ProjectTeamControls } from "./teams/ProjectTeamControls";
+import { TeamAcceptance } from "./teams/TeamAcceptance";
+import { projectTeamsQuery } from "@/api/projectTeams";
 import { ProjectWorkspacesContent } from "../components/ProjectWorkspacesContent";
 import { SummarySlotCard } from "../components/SummarySlotCard";
 import { MembershipAction } from "../components/MembershipAction";
@@ -201,6 +204,7 @@ function ProjectIssuesList({ project, view }: { project: Project; view: string }
   const details = view !== "list";
   const { id: projectId, companyId } = project;
   const showAgentCreatedTasks = useShowAgentCreatedTasks(companyId, "paperclip:project-issues-view");
+  const { data: teams } = useQuery(projectTeamsQuery(companyId));
 
   const { data: agents } = useQuery({
     queryKey: queryKeys.agents.list(companyId),
@@ -232,7 +236,7 @@ function ProjectIssuesList({ project, view }: { project: Project; view: string }
 
   const issuesQuery = useQuery({
     queryKey: [...queryKeys.issues.listByProject(companyId, projectId), showAgentCreatedTasks],
-    queryFn: () => issuesApi.listAll(companyId, { projectId, includeRoutineExecutions: true, includeAgentCreatedTasks: showAgentCreatedTasks }),
+    queryFn: () => issuesApi.listAll(companyId, { projectId, includeRoutineExecutions: true, inboxArchivedByUserId: "me", includeAgentCreatedTasks: showAgentCreatedTasks }),
     enabled: !details,
   });
   const { data: issues } = issuesQuery;
@@ -246,6 +250,7 @@ function ProjectIssuesList({ project, view }: { project: Project; view: string }
 
   if (details) {
     return <ProjectTasks companyId={companyId} projectId={projectId} projectName={project.name} diagram={view === "flow"}
+      defaultAgentId={teams?.teams.find(t => t.id === project.teamId)?.leadAgentId}
       agents={agents} liveIssueIds={liveIssueIds} paused={Boolean(project.pausedAt)} />;
   }
 
@@ -552,7 +557,7 @@ export function ProjectDetail() {
 
   useEffect(() => {
     setBreadcrumbs([
-      { label: "Projects", href: "/projects" },
+      { label: "项目", href: "/projects" },
       { label: project?.name ?? routeProjectRef ?? "Project" },
     ]);
   }, [setBreadcrumbs, project, routeProjectRef]);
@@ -785,7 +790,7 @@ export function ProjectDetail() {
           </button>
         </div>
       ) : null}
-      <div className="flex items-start gap-3">
+      <div className="flex flex-wrap items-center gap-3">
         <div className="h-7 flex items-center">
           <ProjectTilePicker
             color={project.color ?? null}
@@ -817,8 +822,9 @@ export function ProjectDetail() {
             </div>
           ) : null}
         </div>
+        <div className="ml-auto"><ProjectTeamControls key={project.id} project={project} /></div>
         {classicWorkspace && (
-          <div className="ml-auto flex items-center gap-2">
+          <div className="flex items-center gap-2">
             <StarToggle
               size="button"
               starred={projectStarred}
@@ -835,6 +841,7 @@ export function ProjectDetail() {
         )}
       </div>
 
+      {activeTab === "list" && <TeamAcceptance key={`review-${project.id}`} project={project} />}
       <SummarySlotCard
         companyId={resolvedCompanyId}
         scopeKind="project"
@@ -878,12 +885,12 @@ export function ProjectDetail() {
         <Tabs className="min-w-0" value={activeTab ?? "list"} onValueChange={(value) => handleTabChange(value as ProjectTab)}>
           <PageTabBar
             items={[
-              { value: "list", label: "Tasks" },
-              { value: "schedules", label: "Scheduled tasks" },
+              { value: "list", label: "项目任务" },
+              { value: "schedules", label: "定时任务" },
               ...(project.managedByPlugin ? [{ value: "plugin-operations", label: "Plugin operations" }] : []),
               ...(showWorkspacesTab ? [{ value: "workspaces", label: "Workspaces" }] : []),
-              { value: "configuration", label: "Configuration" },
-              { value: "budget", label: "Budget" },
+              { value: "configuration", label: "项目设置" },
+              { value: "budget", label: "预算" },
               ...pluginTabItems.map((item) => ({
                 value: item.value,
                 label: item.label,

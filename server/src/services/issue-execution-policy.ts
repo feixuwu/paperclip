@@ -9,6 +9,7 @@ import type {
   IssueExecutionStagePrincipal,
   IssueExecutionState,
   IssueMonitorScheduledBy,
+  TeamReview,
 } from "@paperclipai/shared";
 import { issueExecutionPolicySchema, issueExecutionStateSchema } from "@paperclipai/shared";
 import { unprocessable } from "../errors.js";
@@ -127,6 +128,15 @@ function blankExecutionState(): IssueExecutionState {
     lastDecisionId: null,
     lastDecisionOutcome: null,
     monitor: null,
+  };
+}
+
+export function initialTeamReviewState(review: TeamReview) {
+  return {
+    ...blankExecutionState(),
+    teamReview: review,
+    returnAssignee: { type:"agent" as const, agentId:review.agentId, userId:null },
+    changesRequestedCount: 0,
   };
 }
 
@@ -1246,9 +1256,37 @@ export function buildIssueMonitorClearedPatch(input: {
 }
 
 export function applyIssueExecutionPolicyTransition(input: TransitionInput): TransitionResult {
+  const frozen = input.issue.executionState?.teamReview ? parseIssueExecutionState(input.issue.executionState) : null;
+  const review = frozen?.teamReview;
+  if (review) {
+    const stage = input.policy?.stages[0];
+    // The team launch authorized this pair only. Monitor edits cannot swap in
+    // another reviewer, relax the bound or remove the escalation path.
+    if (input.policy?.maxReviewRounds !== review.maxReturns + 1 || input.policy.stages.length !== 1 ||
+        stage?.type !== "review" || stage.id !== review.stageId || stage.participants.length !== 1 ||
+        stage.participants[0].agentId !== review.reviewerAgentId) {
+      throw unprocessable("本轮的复核人和退回上限已固定。要改变规则，请编辑团队并发起新的流程。");
+    }
+    const requested = nextAssigneeIds({...input,stagePatch:{}});
+    if (input.actor.agentId && (requested.assigneeAgentId !== (input.issue.assigneeAgentId ?? null) ||
+        requested.assigneeUserId !== (input.issue.assigneeUserId ?? null))) {
+      throw unprocessable("请通过提交复核或退回交接，不要手动改派本轮任务。");
+    }
+  }
   const stageResult = applyIssueExecutionStageTransition(input);
   const monitorPatch = applyMonitorTransition(input, stageResult.patch);
   Object.assign(stageResult.patch, monitorPatch);
+  if (review && stageResult.patch.executionState) {
+    const next = parseIssueExecutionState(stageResult.patch.executionState);
+    if (!next) throw unprocessable("复核状态无效，请检查本轮任务。");
+    if (next.status === "changes_requested" && (next.changesRequestedCount ?? 0) > review.maxReturns) {
+      throw unprocessable("已达到自动退回上限，缺少可接手的负责人，流程已暂停。");
+    }
+    stageResult.patch.executionState = {
+      ...stageResult.patch.executionState, teamReview:review,
+      ...(next.status === "completed" ? {changesRequestedCount:Math.min(review.maxReturns, frozen?.changesRequestedCount ?? 0)} : {}),
+    };
+  }
   return stageResult;
 }
 

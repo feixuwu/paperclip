@@ -1,0 +1,151 @@
+import { randomUUID } from "node:crypto";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import { agents, projectTeams, projects, type Db } from "@paperclipai/db";
+import type { ProjectTeam, ProjectTeamDraft, StartTeamWork } from "@paperclipai/shared";
+import { conflict, notFound, unprocessable } from "../errors.js";
+import { persistActivity, publishActivity } from "./activity-log.js";
+import { initialTeamReviewState, normalizeIssueExecutionPolicy } from "./issue-execution-policy.js";
+
+export async function projectTeamForCompany(db: Db, companyId: string, teamId: string) {
+  const [team] = await db.select().from(projectTeams)
+    .where(and(eq(projectTeams.companyId, companyId), eq(projectTeams.id, teamId))).limit(1);
+  if (!team) throw notFound("团队不存在，或不属于当前组织。");
+  return team;
+}
+
+export async function validateTeamRoster(db: Db, companyId: string, team: ProjectTeamDraft, launching = false) {
+  const rows = await db.select({ id: agents.id, name: agents.name, status: agents.status, lifecycle: agents.lifecycleState })
+    .from(agents).where(and(eq(agents.companyId, companyId), inArray(agents.id, team.members.map(m => m.agentId))));
+  if (rows.length !== team.members.length || rows.some(a => ["terminated", "pending_approval"].includes(a.status))) {
+    throw unprocessable("团队中存在已移除、尚未获批或不属于当前组织的成员。");
+  }
+  const unavailable = rows.filter(a => a.status === "paused" || a.lifecycle !== "ready");
+  if (launching && unavailable.length) throw conflict(`请先恢复以下成员，或在团队中更换人选：${unavailable.map(a => a.name).join("、")}`);
+  return new Map(rows.map(a => [a.id, a.name]));
+}
+
+export function projectTeamService(db: Db) {
+  return {
+    list: (companyId: string) => db.select().from(projectTeams).where(eq(projectTeams.companyId, companyId))
+      .orderBy(asc(projectTeams.name)),
+    async save(companyId: string, actorId: string, draft: ProjectTeamDraft, current?: { id: string; revision: number }) {
+      const { team, event } = await db.transaction(async tx => {
+        const conn = tx as unknown as Db;
+        await validateTeamRoster(conn, companyId, draft);
+        await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${"project-team:" + companyId}, 0))`);
+        const [existing] = await tx.select({ id: projectTeams.id }).from(projectTeams)
+          .where(and(eq(projectTeams.companyId, companyId), eq(projectTeams.name, draft.name)));
+        if (existing && existing.id !== current?.id) throw conflict("此团队名称已被使用。");
+        const [team] = current
+          ? await tx.update(projectTeams).set({ ...draft, revision: current.revision + 1, updatedAt: new Date() })
+            .where(and(eq(projectTeams.id, current.id), eq(projectTeams.companyId, companyId),
+              eq(projectTeams.revision, current.revision))).returning()
+          : await tx.insert(projectTeams).values({ ...draft, companyId }).returning();
+        if (!team) throw conflict("其他人已更新团队，请重新打开最新版本。");
+        const event = await persistActivity(conn, {
+          companyId, actorType: "user", actorId, entityType: "project_team", entityId: team.id,
+          action: current ? "project_team.updated" : "project_team.created",
+          details: { revision: team.revision, name: team.name, memberCount: team.members.length, stepCount: team.steps.length },
+        });
+        return { team, event };
+      });
+      publishActivity(event.publication);
+      return team;
+    },
+    async remove(companyId: string, teamId: string, actorId: string) {
+      const event = await db.transaction(async tx => {
+        const [team] = await tx.select().from(projectTeams).where(and(eq(projectTeams.companyId, companyId),
+          eq(projectTeams.id, teamId))).for("update");
+        if (!team) throw notFound("团队不存在。");
+        const [assigned] = await tx.select({ id: projects.id }).from(projects)
+          .where(and(eq(projects.companyId, companyId), eq(projects.teamId, teamId))).limit(1);
+        if (assigned) throw conflict("仍有项目由这支团队负责。请先将项目改派或解除关联，包括已归档项目。");
+        await tx.delete(projectTeams).where(and(eq(projectTeams.companyId, companyId), eq(projectTeams.id, teamId)));
+        return persistActivity(tx as unknown as Db, {
+          companyId, actorType: "user", actorId, entityType: "project_team", entityId: teamId,
+          action: "project_team.deleted", details: { name: team.name },
+        });
+      });
+      publishActivity(event.publication);
+    },
+  };
+}
+
+// Freeze instructions in the actual tasks. Editing a team is never a write
+// to the company's global reporting lines, an active task, or its workspace.
+export interface TeamTask {
+  title: string;
+  description: string;
+  agentId: string;
+  needs: number[];
+  executionPolicy?: Record<string, unknown>;
+  executionState?: ReturnType<typeof initialTeamReviewState>;
+}
+
+export function describeTeamWork(team: Pick<ProjectTeam,"name"|"purpose"|"revision"|"leadAgentId"|"members"|"steps">,
+  names: Map<string, string>, input: StartTeamWork, phased = false): TeamTask[] {
+  const members = team.members.map(m => {
+    const name = names.get(m.agentId)!;
+    const label = m.role === name ? name : `${m.role} · ${name}`;
+    const reporting = m.managerId ? "向" + names.get(m.managerId) + "汇报" : "团队负责人";
+    return `- [${label}](agent://${m.agentId})，${reporting}。${m.responsibility}`;
+  });
+  const routed = team.steps.some(s => s.returnRule);
+  const steps = team.steps.map((s, i) => {
+    const rule = s.returnRule;
+    const branch = rule ? ` ${rule.pass}后继续。若${rule.condition}，退给${names.get(rule.agentId)}处理后交回本步，最多 ${rule.maxReturns} 次。` : "";
+    return `${i + 1}. ${s.parallel ? "与上一项同时进行，" : ""}${s.title} · ${names.get(s.agentId)}：${s.instruction}${branch}`;
+  });
+  const brief = [input.brief, `## ${team.name} · 第 ${team.revision} 版分工`, team.purpose, members.join("\n"),
+    "## 本次流程", steps.join("\n")].filter(Boolean).join("\n\n");
+  if (input.mode === "coordinated" && !routed && !phased) return [{
+    title: input.title, agentId: team.leadAgentId, needs: [] as number[],
+    description: brief + "\n\n你是本次负责人。请按以上分工在本项目创建和分派真实子任务，设置前置依赖，跟进交付。需要人工决定时发起确认并等待答复。不得跳过现有审批。请用通俗中文说明每一步做了什么、依据、结果和下一步。",
+  }];
+  // A lead cannot enforce a configured return cap by writing free-form child
+  // tasks. Materialize the reviewed graph in either mode. Reuse a sole opening
+  // lead step, otherwise add a kickoff prerequisite for the entire first group.
+  const coordinated = input.mode === "coordinated";
+  const leadOpens = team.steps[0].agentId === team.leadAgentId && !team.steps[0].returnRule && !team.steps[1]?.parallel;
+  const kickoff = "你是本轮负责人。核对范围、输入和授权，交代本轮执行重点。系统已创建各步骤，按结果自动退回和复核，不要再建同样的任务。遇到必须确认的新决定才请求授权。";
+  const plan: TeamTask[] = [];
+  if (coordinated && !leadOpens) plan.push({
+    title: input.title + " · 负责人开场", description: brief + "\n\n" + kickoff, agentId:team.leadAgentId, needs:[],
+  });
+  let previous: number[] = [], current: number[] = plan.length ? [0] : [];
+  team.steps.forEach((s, i) => {
+    if (!s.parallel) { previous = current; current = []; }
+    current.push(plan.length);
+    const rule = s.returnRule;
+    if (rule) {
+      const review = { ...rule, reviewerAgentId:s.agentId, stageId:randomUUID() };
+      const policy = normalizeIssueExecutionPolicy({
+        // The native engine escalates on the Nth rejection, before assigning
+        // the executor. Permit exactly N returns, then hold rejection N+1.
+        maxReviewRounds:rule.maxReturns + 1,
+        stages:[{id:review.stageId,type:"review",participants:[{type:"agent",agentId:s.agentId}]}],
+      })!;
+      const submitter = names.get(rule.agentId), reviewer = names.get(s.agentId);
+      plan.push({
+        title:`${input.title} · ${s.title}`, needs:previous, agentId:rule.agentId,
+        executionState:initialTeamReviewState(review), executionPolicy:{...policy},
+        description:[input.brief, `## ${team.name} · 第 ${team.revision} 版 · 第 ${i+1} 步（同一任务内往返）`,
+          `首次由${submitter}提交前置工作的实际版本、入口和必要材料给${reviewer}。不要重做前置工作。提交本任务复核（in_review），系统自动交接。`,
+          `由${reviewer}独立判断。要求如下。\n${s.instruction}`,
+          `若${rule.pass}，给出依据并通过复核（approve）。若${rule.condition}，用请求修改（request_changes），附事实、复现办法或建议，系统会退给${submitter}。不要把有问题的报告标为通过。`,
+          "当前复核人使用 Paperclip 的评审操作。使用 PATCH /api/issues/{当前任务ID} 时，通过使用 status=done，退回使用 status=in_progress，两者都要在同一请求提交 comment。系统按决定交接，不会从报告正文猜测结论。",
+          `${submitter}收到退回后，${rule.action}。不同意也可以写明理由和证据，指出要对方核实的内容，再提交复核（in_review），由${reviewer}重新判断。`,
+          `最多自动退回 ${rule.maxReturns} 次，超限会停下等待人工处理。不要改派、重建同名任务或单独派发新一轮复测。每次决定都要附上说明，保留必要审批。`,
+        ].join("\n\n"),
+      });
+      return;
+    }
+    plan.push({
+      title: `${input.title} · ${s.title}`,
+      description: brief + `\n\n## 你只负责第 ${i + 1} 步：${s.title}\n${s.instruction}\n\n系统已经创建全部步骤。请先查看前置任务的交付结果，不要重复派单。完成后用通俗中文写明做了什么、依据和结果。需要人工批准时先发起确认并等待，不要提前完成。`
+        + (coordinated && i === 0 && leadOpens ? "\n\n" + kickoff : ""),
+      agentId: s.agentId, needs: previous,
+    });
+  });
+  return plan;
+}

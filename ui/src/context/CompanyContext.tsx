@@ -271,7 +271,9 @@ export function CompanyProvider({ children }: { children: ReactNode }) {
       selectedCompanyId: selectionBelongsToPreviousAccount ? null : selectedCompanyId,
       selectedCompany,
       selectionSource,
-      loading: isLoading,
+      // The list can settle one render before the effect restores the selected
+      // company. Redirects must not navigate to companies[0] during that render.
+      loading: isLoading || (!error && companies.length > 0 && !selectedCompany),
       error: error as Error | null,
       companyListUnavailable,
       retryCompanies,

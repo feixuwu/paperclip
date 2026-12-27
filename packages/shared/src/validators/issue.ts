@@ -1,4 +1,5 @@
 import { CHAT_PROVIDERS } from "../types/chat-channels.js";
+import { teamReviewSchema } from "../project-team.js";
 import { taskWorkspaceSelectionSchema } from "./task-workspace.js";
 import { z } from "zod";
 import { maxStringLength } from "./text.js";
@@ -619,6 +620,7 @@ export const issueReviewRequestSchema = z
   .strict();
 
 export const issueExecutionStateSchema = z.object({
+  teamReview: teamReviewSchema.optional(),
   status: z.enum(ISSUE_EXECUTION_STATE_STATUSES),
   currentStageId: z.string().guid().nullable(),
   currentStageIndex: z.number().int().nonnegative().nullable(),

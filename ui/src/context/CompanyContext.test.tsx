@@ -334,6 +334,27 @@ describe("CompanyProvider", () => {
     expect(queryClient.getQueryData(queryKeys.companies.list("one"))).toMatchObject({ companies: [{ id: "ordinary-reader-company" }] });
   });
 
+  it("waits for the remembered organization before an unprefixed project redirect can choose the first one", async () => {
+    localStorage.setItem("paperclip.selectedCompanyId", "company-2");
+    queryClient.setQueryData(queryKeys.auth.session, null);
+    queryClient.setQueryData(queryKeys.companies.list(null), {
+      companies: [makeCompany("company-1"), makeCompany("company-2")], unauthorized: false,
+    });
+    mockCompaniesApi.list.mockImplementation(() => new Promise(() => {}));
+    const redirects: string[] = [];
+    function RedirectProbe() {
+      const { loading, companies, selectedCompany } = useCompany();
+      useEffect(() => {
+        if (!loading) redirects.push((selectedCompany ?? companies[0]).id);
+      }, [loading, selectedCompany, companies]);
+      return null;
+    }
+    await act(async () => root.render(<QueryClientProvider client={queryClient}>
+      <CompanyProvider><RedirectProbe /></CompanyProvider>
+    </QueryClientProvider>));
+    expect(redirects).toEqual(["company-2"]);
+  });
+
   it("publishes the URL company without first exposing the remembered company", async () => {
     const previousUrl = window.location.href;
     window.history.replaceState(null, "", "/TWO/issues");

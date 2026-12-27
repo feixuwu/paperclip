@@ -1,0 +1,193 @@
+import { Fragment, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ArrowRight, Check, Download, FileText, Flag, Gamepad2, Lightbulb, Play, RotateCcw } from "lucide-react";
+import type { Project, TeamPhaseDecision, TeamPhaseReview, TeamPhaseRound } from "@paperclipai/shared";
+import { authApi } from "@/api/auth";
+import { describeError } from "@/api/errors";
+import { projectTeamsApi, teamReviewsKey } from "@/api/projectTeams";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { NativeSelect } from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
+import { useToastActions } from "@/context/ToastContext";
+import { queryKeys } from "@/lib/queryKeys";
+import { Link, useNavigate, useSearchParams } from "@/lib/router";
+import { cn, projectUrl } from "@/lib/utils";
+
+export function HumanStages({active}:{active:number}) {
+  return <ol aria-label="需要你参与的环节" className="flex min-w-0 items-center gap-2 sm:gap-3">
+    {[
+      {label:"提出创意",Icon:Lightbulb},{label:"原型验收",Icon:Gamepad2},{label:"发布前验收",Icon:Flag},
+    ].map(({label,Icon},i)=><Fragment key={label}>
+      {i>0 && <li aria-hidden className={cn("min-w-1 flex-1 border-t",active>=i && "border-(--status-task-icon-done)")}/>}
+      <li aria-current={active===i ? "step":undefined} className={cn(
+        "flex items-center gap-1.5 text-xs font-medium sm:gap-2 sm:text-sm",
+        i>active && "text-muted-foreground",i===active && "text-(--status-task-icon-in_progress)")}>
+        <span className={cn("flex size-6 shrink-0 items-center justify-center rounded-full bg-muted sm:size-7",
+          i===active && "ring-1 ring-current",i<active && "text-(--status-task-icon-done)")}>
+          {i<active ? <Check className="size-4"/> : <Icon className="size-4"/>}
+        </span>
+        {label}
+      </li>
+    </Fragment>)}
+  </ol>;
+}
+
+function stageLabel(round: TeamPhaseRound) {
+  return (round.phase==="prototype" ? "原型" : "正式产品") + " · 第 " + round.number + " 轮";
+}
+
+function ReviewActions({review,project,close}:{
+  review:TeamPhaseReview; project:Project; close:()=>void;
+}) {
+  const {round} = review;
+  const prototype = round.phase==="prototype";
+  const [feedback,setFeedback] = useState(round.feedback ?? "");
+  const [snapshot,setSnapshot] = useState(review.evidence);
+  const client = useQueryClient();
+  const navigate = useNavigate();
+  const {pushToast} = useToastActions();
+  const decision = useMutation({
+    mutationFn:(value:TeamPhaseDecision["decision"])=>projectTeamsApi.decide(project.companyId,project.id,review.id,{
+      roundId:round.id,evidence:snapshot,feedback:feedback.trim(),decision:value,
+    }),
+    onSuccess:async (result,choice)=>{
+      close();
+      await Promise.all([
+        client.invalidateQueries({queryKey:teamReviewsKey(project.companyId,project.id)}),
+        client.invalidateQueries({queryKey:queryKeys.issues.list(project.companyId)}),
+      ]);
+      const task = result.tasks[0];
+      const title = !task ? "发布前验收已通过，尚未对外发布" : choice === "approve" ? "正式制作已开始" :
+        prototype ? "已按你的意见重新启动原型设计" : "已退回正式制作，原型验收仍然有效";
+      pushToast({title,body:result.warnings.join(" ") || review.title,tone:result.warnings.length?"error":"success"});
+      if (task) navigate(`${projectUrl(project)}/issues?view=flow&review=${review.id}&task=${task.id}&follow=1`);
+    },
+    onError:()=>void client.invalidateQueries({queryKey:teamReviewsKey(project.companyId,project.id)}),
+  });
+  const busy = decision.isPending;
+  const stale = snapshot !== review.evidence;
+  return <Dialog open onOpenChange={open=>{if(!busy&&!open)close();}}>
+    <DialogContent className="flex max-h-(--sz-calc-18) flex-col sm:max-w-xl" aria-describedby={undefined}
+      onInteractOutside={e=>e.preventDefault()}>
+      <DialogHeader><DialogTitle>{prototype ? "你对这个原型满意吗？" : "这个版本达到发布要求了吗？"}</DialogTitle></DialogHeader>
+      <div className="flex min-h-0 flex-col gap-4 overflow-y-auto px-1 text-sm">
+        <p className="leading-relaxed wrap-anywhere">{review.title} · {stageLabel(round)}</p>
+        <Deliverables review={review}/>
+        <label className="grid gap-2 font-medium">你的意见（退回时必填）
+          <Textarea aria-label="验收意见" autoFocus className="min-h-28 font-normal leading-relaxed"
+            value={feedback} disabled={busy} maxLength={6000} onChange={e=>setFeedback(e.target.value)}
+            placeholder={prototype ? "哪一刻让你不想再玩？你希望下一版保留什么、推翻什么？" : "哪里还没达到发布要求？请写下需要修改的地方和你期望的结果。"}/>
+        </label>
+        <div className="flex flex-col gap-2 rounded-lg bg-muted/60 p-3 leading-relaxed">
+          <p><RotateCcw className="mr-1.5 inline size-4"/>{prototype
+            ? "退回后，团队会带着创意和你的意见，从方案开始重做原型，完成后再请你验收。"
+            : "退回后，只重做正式制作和测试。之前通过的原型会保留。"}</p>
+          <p><ArrowRight className="mr-1.5 inline size-4"/>{prototype
+            ? "通过后，团队才会开始正式制作。发布前还需你亲自验收。"
+            : "通过后会记为可以发布。系统不会自动上传或对外发布。"}</p>
+        </div>
+        {decision.error && <p role="alert" className="text-destructive">{describeError(decision.error).body}</p>}
+        {stale && <div role="alert" className="space-y-2">
+          <p>交付材料有更新，请重新查看。你写的意见已保留。</p>
+          <Button variant="outline" size="sm" onClick={()=>{setSnapshot(review.evidence);decision.reset();}}>已核对新版</Button>
+        </div>}
+      </div>
+      <footer className="flex flex-wrap items-center justify-between gap-2">
+        <Button variant="ghost" disabled={busy} onClick={close}>取消</Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="outline" disabled={stale||busy||!feedback.trim()} onClick={()=>decision.mutate("return")}>
+            {prototype?"退回重做原型":"退回正式制作"}
+          </Button>
+          <Button disabled={stale||busy} onClick={()=>decision.mutate("approve")}>
+            {prototype?"通过，开始正式制作":"通过发布前验收"}
+          </Button>
+        </div>
+      </footer>
+    </DialogContent>
+  </Dialog>;
+}
+
+function Deliverables({review}:{review:TeamPhaseReview}) {
+  const {round,files} = review;
+  const main = files.find(f=>/\.html?$/i.test(f.name)) ?? files[0];
+  return <div className="flex flex-wrap items-center gap-2">
+    {round.previewUrl && <Button size="sm" variant="outline" asChild>
+      <a href={round.previewUrl} target="_blank" rel="noopener noreferrer"><Play/>打开试玩</a>
+    </Button>}
+    {main && <Button size="sm" variant="outline" asChild>
+      <a href={`/api/attachments/${main.id}/content?download=1`} title={main.name} download><Download/>下载{round.phase==="prototype"?"原型":"交付文件"}</a>
+    </Button>}
+    {files.length > 1 && <details className="min-w-0">
+      <summary className="cursor-pointer text-sm">全部附件（{files.length}）</summary>
+      {files.map(file=><a className="block py-1 text-sm underline wrap-anywhere" key={file.id} download
+        href={`/api/attachments/${file.id}/content?download=1`}>{file.name}</a>)}
+    </details>}
+  </div>;
+}
+
+export function TeamAcceptance({project}:{project:Project}) {
+  const [params,setParams] = useSearchParams();
+  const [examining,setExamining] = useState<string>();
+  const session = useQuery({queryKey:queryKeys.auth.session,queryFn:()=>authApi.getSession()});
+  const owner = session.data?.user?.id ?? session.data?.session.userId;
+  const reviews = useQuery({
+    queryKey:[...teamReviewsKey(project.companyId,project.id),owner],
+    queryFn:()=>projectTeamsApi.reviews(project.companyId,project.id),
+    enabled:Boolean(owner),
+    refetchInterval:q=>q.state.data?.some(r=>!r.ready && !r.missing && !r.round.decision) ? 12000 : false,
+  });
+  const error = session.error ?? reviews.error;
+  const list = reviews.data ?? [];
+  const review = list.find(r=>r.id===params.get("review")) ?? list.find(r=>r.ready) ?? list[0];
+  if (!review) return error ? <p role="alert" className="text-sm text-destructive">读取验收进度失败。{describeError(error).body}
+    <button className="ml-2 underline" onClick={()=>void (owner?reviews.refetch():session.refetch())}>重试</button></p> : null;
+  const {round,history,ready} = review;
+  const prototype = round.phase==="prototype";
+  const accepted = round.decision==="approve";
+  const last = history.at(-1);
+  const taskPath = (r: TeamPhaseRound) =>
+    `${projectUrl(project)}/issues?view=flow&review=${review.id}&task=${r.tasks.at(-1)!.id}`;
+  const status = accepted ? "发布前验收已通过，尚未发布" : review.missing ? "有任务已移出项目，请核对后再验收" : ready
+    ? prototype ? "原型已交付，等你验收" : "正式产品已交付，等你做发布前验收"
+    : `${prototype?"原型制作中":"正式制作中"} · 已完成 ${review.completed} / ${round.tasks.length} 步`;
+  return <section aria-label="人工验收" className="flex flex-col gap-3 rounded-xl border bg-card p-4">
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="w-full max-w-lg"><HumanStages active={accepted?3:prototype?1:2}/></div>
+      {list.length>1 && <NativeSelect className="w-auto max-w-full text-base md:text-sm" value={review.id} aria-label="切换创意"
+        onChange={e=>{const next = new URLSearchParams(params);next.set("review",e.target.value);setParams(next,{preventScrollReset:true});}}>
+        {list.map(item=><option value={item.id} key={item.id}>{item.title}{item.ready?" · 等你验收":""}</option>)}
+      </NativeSelect>}
+    </div>
+    <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-3">
+      <div className="min-w-0 space-y-1">
+        <h3 className="text-base font-semibold">{status}</h3>
+        <p className="text-xs text-muted-foreground wrap-anywhere">{review.title} · {stageLabel(round)}</p>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        {(ready || accepted) && <Deliverables review={review}/>}
+        <Button size="sm" variant="ghost" asChild><Link to={taskPath(round)}><FileText/>查看交付步骤</Link></Button>
+        {ready && <Button size="sm" disabled={!!project.archivedAt||!!project.pausedAt} onClick={()=>setExamining(round.id)}>
+          {prototype?"验收原型":"发布前验收"}
+        </Button>}
+      </div>
+    </div>
+    {last?.feedback && !accepted && <p className="line-clamp-2 text-sm leading-relaxed wrap-anywhere">
+      {last.decision==="return"?"上次退回意见":"原型验收意见"} · {last.feedback}
+    </p>}
+    <details className="text-sm">
+      <summary className="w-fit cursor-pointer text-muted-foreground">创意与验收记录{history.length>0 && `（${history.length+(accepted?1:0)}）`}</summary>
+      <div className="mt-3 space-y-3">
+        <p className="whitespace-pre-line leading-relaxed wrap-anywhere">{review.idea}</p>
+        {[...history,...(accepted?[round]:[])].map(r=><div className="space-y-1 border-t pt-2" key={r.id}>
+          <Link className="font-medium underline" to={taskPath(r)}>{stageLabel(r)} · {r.decision==="approve"?"通过":"退回"}</Link>
+          {r.decidedAt && <span className="ml-2 text-xs text-muted-foreground">{new Date(r.decidedAt).toLocaleString("zh-CN")}</span>}
+          <p className="whitespace-pre-line wrap-anywhere">{r.feedback}</p>
+          {r.files?.map(f=><a className="mr-2 inline-block text-xs underline" key={f.id} href={`/api/attachments/${f.id}/content?download=1`} download>{f.name}</a>)}
+        </div>)}
+      </div>
+    </details>
+    {error && <p role="alert" className="text-sm text-destructive">刷新验收记录失败。{describeError(error).body}</p>}
+    {examining===round.id && ready && <ReviewActions review={review} project={project} close={()=>setExamining(undefined)}/>}
+  </section>;
+}

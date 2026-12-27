@@ -43,25 +43,25 @@ export function DeleteProjectDialog({ project, onClose, onDeleted }: {
     <AlertDialog open onOpenChange={next => { if (!next && !remove.isPending) onClose(); }}>
       <AlertDialogContent>
         <AlertDialogHeader>
-          <AlertDialogTitle className="wrap-anywhere">Delete “{project.name}”?</AlertDialogTitle>
+          <AlertDialogTitle className="wrap-anywhere">要永久删除「{project.name}」吗？</AlertDialogTitle>
           <AlertDialogDescription>
-            This permanently deletes the project and its routines, including their schedules.
-            Move or delete its tasks first. To keep its history, archive the project in Configuration.
+            项目和它的定时任务都会被删除。请先移走或删除项目下的任务。
+            如果需要保留历史记录，可以在项目设置中归档项目。
           </AlertDialogDescription>
         </AlertDialogHeader>
         {remove.error && (
           <div className="space-y-2 text-sm">
             <p role="alert" className="text-destructive">{describeError(remove.error).body}</p>
             <div className="flex gap-4">
-              <Link className="underline" onClick={onClose} to={`${projectUrl(project)}/issues`}>View tasks</Link>
-              <Link className="underline" onClick={onClose} to={`${projectUrl(project)}/configuration`}>Configuration</Link>
+              <Link className="underline" onClick={onClose} to={`${projectUrl(project)}/issues`}>查看任务</Link>
+              <Link className="underline" onClick={onClose} to={`${projectUrl(project)}/configuration`}>项目设置</Link>
             </div>
           </div>
         )}
         <footer className="flex items-center justify-between gap-2">
-          <AlertDialogCancel disabled={remove.isPending}>Cancel</AlertDialogCancel>
+          <AlertDialogCancel disabled={remove.isPending}>取消</AlertDialogCancel>
           <Button variant="destructive" disabled={remove.isPending} onClick={() => remove.mutate()}>
-            {remove.isPending ? "Deleting…" : "Delete project"}
+            {remove.isPending ? "正在删除…" : "删除项目"}
           </Button>
         </footer>
       </AlertDialogContent>
@@ -88,13 +88,13 @@ export function ProjectMenu({ project }: { project: Project }) {
         <PopoverContent align="start" className="w-72 p-0">
           {open && (
             <Command label="Switch project">
-              <CommandInput placeholder="Search projects…" />
+              <CommandInput placeholder="搜索项目…" />
               <CommandList>
                 {projects.kind === "error" ? (
                   <QueryErrorState size="inline" error={projects.error} action="load projects" onRetry={projects.retry} />
                 ) : projects.data ? (
                   <>
-                    <CommandEmpty>No matching projects.</CommandEmpty>
+                    <CommandEmpty>没有匹配的项目。</CommandEmpty>
                     {projects.data.map(item => (
                       <CommandItem key={item.id} value={item.id} keywords={[item.name]}
                         aria-current={item.id === id ? "page" : undefined}
@@ -109,17 +109,17 @@ export function ProjectMenu({ project }: { project: Project }) {
                       </CommandItem>
                     ))}
                   </>
-                ) : <p role="status" className="p-3 text-sm text-muted-foreground">Loading projects…</p>}
+                ) : <p role="status" className="p-3 text-sm text-muted-foreground">正在读取项目…</p>}
               </CommandList>
             </Command>
           )}
           <div className="border-t p-1">
             <Button size="sm" variant="ghost" className="w-full justify-start" onClick={() => { setOpen(false); openNewProject(); }}>
-              <Plus /> Create project
+              <Plus /> 新建项目
             </Button>
             <Button size="sm" variant="ghost" className="w-full justify-start text-destructive hover:text-destructive"
               onClick={() => { setOpen(false); setConfirm(true); }}>
-              <Trash2 /> Delete project
+              <Trash2 /> 删除项目
             </Button>
           </div>
         </PopoverContent>

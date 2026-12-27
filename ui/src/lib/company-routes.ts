@@ -5,6 +5,7 @@ const BOARD_ROUTE_ROOTS = new Set([
   "company",
   "skills",
   "teams-catalog",
+  "teams",
   "org",
   "agents",
   "chats",

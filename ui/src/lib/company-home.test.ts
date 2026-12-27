@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { DASHBOARD_HOME_PATH, RESPONSIBILITIES_HOME_PATH, resolveCompanyHomePath } from "./company-home";
+import { PROJECTS_HOME_PATH, RESPONSIBILITIES_HOME_PATH, resolveCompanyHomePath } from "./company-home";
 
 describe("resolveCompanyHomePath", () => {
-  it("is Dashboard while Responsibilities is off", () => {
-    expect(resolveCompanyHomePath({ enabled: false, loaded: true })).toBe(DASHBOARD_HOME_PATH);
+  it("opens the project workspace while Responsibilities is off", () => {
+    expect(resolveCompanyHomePath({ enabled: false, loaded: true })).toBe(PROJECTS_HOME_PATH);
   });
 
   it("is Responsibilities while the flag is on", () => {

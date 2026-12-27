@@ -1,7 +1,8 @@
 import { sql } from "drizzle-orm";
-import { pgTable, uuid, text, timestamp, date, index, jsonb, check, uniqueIndex } from "drizzle-orm/pg-core";
+import { pgTable, uuid, text, timestamp, date, index, jsonb, check, uniqueIndex, foreignKey } from "drizzle-orm/pg-core";
 import type { AgentEnvConfig } from "@paperclipai/shared";
 import { companies } from "./companies.js";
+import { projectTeams } from "./project_teams.js";
 import { goals } from "./goals.js";
 import { agents } from "./agents.js";
 import { environments } from "./environments.js";
@@ -20,6 +21,7 @@ export const projects = pgTable(
     personalOwnerUserId: text("personal_owner_user_id"),
     status: text("status").notNull().default("backlog"),
     leadAgentId: uuid("lead_agent_id").references(() => agents.id),
+    teamId: uuid("team_id"),
     legacyEnvironmentId: uuid("environment_id").references(() => environments.id, { onDelete: "set null" }),
     // PAP-749 task 1d: the project's decision owner. A card on this project's
     // work that names no person goes to this user's "For you" list before the
@@ -41,6 +43,11 @@ export const projects = pgTable(
   (table) => ({
     companyIdUq: uniqueIndex("projects_company_id_uq").on(table.companyId, table.id),
     companyIdx: index("projects_company_idx").on(table.companyId),
+    companyTeamFk: foreignKey({
+      name: "projects_company_team_fk",
+      columns: [table.companyId, table.teamId],
+      foreignColumns: [projectTeams.companyId, projectTeams.id],
+    }),
     visibilityCheck: check("projects_visibility_check", sql`${table.visibility} in ('open', 'private')`),
     personalOwnerUq: uniqueIndex("projects_company_personal_owner_uq")
       .on(table.companyId, table.personalOwnerUserId)
