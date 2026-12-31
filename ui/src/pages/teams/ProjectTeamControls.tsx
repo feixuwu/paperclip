@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, Play, Users } from "lucide-react";
-import { prototypeEnd, type Project, type ProjectTeam, type StartTeamWork } from "@paperclipai/shared";
+import { hasTeamPhases, prototypeEnd, teamPhases, type Project, type ProjectTeam, type StartTeamWork } from "@paperclipai/shared";
 import { HumanStages } from "./TeamAcceptance";
 import { projectTeamsApi, projectTeamsQuery, teamReviewsKey } from "@/api/projectTeams";
 import { projectsApi } from "@/api/projects";
@@ -63,7 +63,10 @@ function Launch({project, team, onClose}: {project:Project; team:ProjectTeam; on
   const [title,setTitle] = useState("");
   const [brief,setBrief] = useState("");
   const boundary = prototypeEnd(team);
-  const phased = boundary >= 0;
+  const phases = teamPhases(team);
+  const phased = hasTeamPhases(team);
+  const legacyTwoPhase = phased && phases.length === 2 && phases[0]?.phase === "prototype";
+  const phaseByStart = new Map(phases.map(p => [p.start, p]));
   const handoff = mode === "coordinated" && !phased ? "\n\n审批与交接\n" + approvalHandoff : "";
   const [requestId] = useState(createUuid);
   const client = useQueryClient();
@@ -91,7 +94,7 @@ function Launch({project, team, onClose}: {project:Project; team:ProjectTeam; on
       <DialogHeader><DialogTitle>给「{project.name}」{phased ? "提交创意" : "发起一次工作"}</DialogTitle></DialogHeader>
       <div className="min-h-0 overflow-y-auto">
       <fieldset disabled={launch.isPending} className="min-w-0 space-y-4 p-1 text-sm">
-        {phased && <HumanStages active={0}/>}
+        {phased && <HumanStages active={0} phases={phases}/>}
         <label className="grid gap-1.5 font-medium">{phased ? "给创意起个名字" : "这次要完成什么？"}
           <Input placeholder="例如，验证第一局的攻城体验" maxLength={100} value={title} onChange={e=>setTitle(e.target.value)}/>
         </label>
@@ -100,7 +103,9 @@ function Launch({project, team, onClose}: {project:Project; team:ProjectTeam; on
             placeholder={phased ? "用自己的话讲点子。比如，每出一次兵就要放弃一座城的防守，让玩家每次下令都要权衡。" : "说明有哪些材料、什么结果算完成，哪些决定需要你确认。"}/>
         </label>
         {phased ? <p className="rounded-lg bg-muted p-3 leading-relaxed">
-          提交后，团队只做原型。你验收通过后才会开始正式制作，发布前还会再请你验收一次。两次都能写意见退回重做。
+          {legacyTwoPhase
+            ? "提交后，团队只做原型。你验收通过后才会开始正式制作，发布前还会再请你验收一次。两次都能写意见退回重做。"
+            : `提交后，团队先完成「${phases[0]?.label ?? "第一阶段"}」，随后按里程碑逐阶段等你验收（${phases.map(p => p.label).join(" → ")}）。每个验收点都可以写意见退回重做。`}
         </p> : <><div className="grid gap-2 sm:grid-cols-2">
           {(["coordinated","ordered"] as const).map(value=><label key={value}
             className="flex cursor-pointer items-start gap-2 rounded-lg border p-3 has-checked:border-foreground has-checked:bg-accent">
@@ -120,9 +125,16 @@ function Launch({project, team, onClose}: {project:Project; team:ProjectTeam; on
         {brief.length + handoff.length > 12000 && <p role="alert" className="text-destructive">请缩短具体要求，预留审批说明所需的字数。</p>}
         {routed && <p className="leading-relaxed text-muted-foreground">有条件分支的步骤，由处理退回的人先提交材料，检查人给出结论。超出退回次数后会暂停，等人工处理。</p>}
         <ol className="space-y-2">
-          {team.steps.map((s,i)=><li key={i} className="border-t pt-2">
-            {phased && i === 0 && <p className="mb-2 font-semibold">本次先做原型</p>}
-            {phased && i === boundary+1 && <p className="mb-2 font-semibold">由你验收原型，通过后才做以下步骤</p>}
+          {team.steps.map((s,i)=>{
+            const startedPhase = phased ? phaseByStart.get(i) : undefined;
+            const prevPhase = startedPhase && startedPhase.index > 0 ? phases[startedPhase.index - 1] : undefined;
+            return <li key={i} className="border-t pt-2">
+            {phased && i === 0 && <p className="mb-2 font-semibold">{legacyTwoPhase ? "本次先做原型" : `本次先做「${phases[0]?.label ?? "第一阶段"}」`}</p>}
+            {phased && startedPhase && i > 0 && <p className="mb-2 font-semibold">
+              {legacyTwoPhase && i === boundary + 1
+                ? "由你验收原型，通过后才做以下步骤"
+                : `由你验收「${prevPhase?.label ?? "上一阶段"}」，通过后进入「${startedPhase.label}」`}
+            </p>}
             <details>
               <summary className="cursor-pointer wrap-anywhere">
                 <span className="mr-2 font-mono text-xs text-muted-foreground">{i+1}</span>
@@ -132,9 +144,12 @@ function Launch({project, team, onClose}: {project:Project; team:ProjectTeam; on
               <p className="mt-2 whitespace-pre-line rounded-md bg-muted p-3 leading-relaxed wrap-anywhere">{s.instruction}</p>
             </details>
             {s.returnRule && <p className="mt-1 text-xs leading-relaxed text-muted-foreground wrap-anywhere">
-              {s.returnRule.pass}后继续。{s.returnRule.condition}，退给{people.get(s.returnRule.agentId)}，再交回{people.get(s.agentId)}复核。最多 {s.returnRule.maxReturns} 次。
+              {s.returnRule.pass}后继续。{s.returnRule.condition}，退给{people.get(s.returnRule.agentId)}
+              {s.returnRule.alternateTargets?.length ? `（另支持 ${s.returnRule.alternateTargets.length} 路定向分流）` : ""}
+              ，再交回{people.get(s.agentId)}复核。最多 {s.returnRule.maxReturns} 次。
             </p>}
-          </li>)}
+          </li>;
+          })}
         </ol>
         {phased && <p className="font-semibold">最后由你验收正式产品。通过后仍需另行发布。</p>}
         <p className="text-xs text-muted-foreground">{team.name} · 第 {team.revision} 版。确认后会消耗 Agent 的运行预算。团队后续的修改不会改变本次的执行要求。</p>
@@ -143,7 +158,7 @@ function Launch({project, team, onClose}: {project:Project; team:ProjectTeam; on
       {launch.error && <p className="text-sm text-destructive" role="alert">{describeError(launch.error).body}</p>}
       <footer className="flex justify-between gap-2">
         <Button variant="ghost" disabled={launch.isPending} onClick={onClose}>取消</Button>
-        <Button onClick={()=>launch.mutate()} disabled={!brief.trim() || brief.length + handoff.length > 12000 || !title.trim() || launch.isPending}>{launch.isPending?"正在发起…":phased?"提交创意，制作原型":"确认并开始"}</Button>
+        <Button onClick={()=>launch.mutate()} disabled={!brief.trim() || brief.length + handoff.length > 12000 || !title.trim() || launch.isPending}>{launch.isPending?"正在发起…":phased?(legacyTwoPhase?"提交创意，制作原型":`提交创意，开始「${phases[0]?.label ?? "第一阶段"}」`):"确认并开始"}</Button>
       </footer>
     </DialogContent>
   </Dialog>;
@@ -161,7 +176,7 @@ export function ProjectTeamControls({project}:{project:Project}) {
     <Button size="sm" variant="outline" onClick={()=>setAssign(true)}><Users/>{team?.name ?? "分配团队"}<ChevronDown/></Button>
     {team ? <>
       <Link to={`/teams?team=${team.id}`} className="text-xs text-muted-foreground underline-offset-4 hover:underline">{team.members.length} 位成员 · {team.steps.length} 步</Link>
-      <Button size="sm" disabled={Boolean(project.archivedAt || project.pausedAt)} onClick={()=>setLaunch(team)}><Play/>{prototypeEnd(team)>=0?"提交新创意":"发起团队流程"}</Button>
+      <Button size="sm" disabled={Boolean(project.archivedAt || project.pausedAt)} onClick={()=>setLaunch(team)}><Play/>{hasTeamPhases(team)?"提交新创意":"发起团队流程"}</Button>
     </> : <Link to="/teams" className="text-sm underline">查看或创建团队</Link>}
     {assign && <AssignProjectTeam project={project} teams={teams.data.teams} onClose={()=>setAssign(false)}/>}
     {launch && <Launch project={project} team={launch} onClose={()=>setLaunch(null)}/>}

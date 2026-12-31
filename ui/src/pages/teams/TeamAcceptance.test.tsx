@@ -136,4 +136,33 @@ describe("project human review",()=>{
       roundId:"v1",evidence:initial.evidence,restartFromStep:3,
     });
   });
+
+  it("renders multi-milestone phases and lets the owner opt in to upgrading to the latest team revision",async()=>{
+    view({
+      ...initial,
+      latestTeamRevision:5,
+      canUpgradeTeamRevision:true,
+      phases:[
+        {index:0,phase:"milestone",label:"概念立项",start:0,end:0,isFinal:false},
+        {index:1,phase:"prototype",label:"原型",start:1,end:2,isFinal:false},
+        {index:2,phase:"production",label:"正式产品",start:3,end:4,isFinal:true},
+      ],
+      phaseSteps:[
+        {index:0,title:"编写概念文档",role:"策划",parallel:false},
+      ],
+      round:{id:"m1",number:1,phase:"milestone",phaseIndex:0,phaseLabel:"概念立项",tasks:[{id:"doc",identifier:"APP-1"}]},
+    });
+    expect(host.textContent).toContain("概念立项验收");
+    expect(host.textContent).toContain("原型验收");
+    expect(host.textContent).toContain("发布前验收");
+    act(()=>button("验收「概念立项」").click());
+    const checkbox = document.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    expect(checkbox.checked).toBe(false);
+    act(()=>checkbox.click());
+    expect(checkbox.checked).toBe(true);
+    await act(async()=>button("通过，开始「原型」").click());
+    expect(projectTeamsApi.decide).toHaveBeenCalledWith("studio","city","review",{
+      decision:"approve",feedback:"",roundId:"m1",evidence:initial.evidence,useLatestTeamRevision:true,
+    });
+  });
 });

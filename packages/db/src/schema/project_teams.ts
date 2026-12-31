@@ -10,6 +10,7 @@ export const projectTeams = pgTable("project_teams", {
   leadAgentId: uuid("lead_agent_id").notNull(),
   members: jsonb("members").$type<ProjectTeamDraft["members"]>().notNull(),
   steps: jsonb("steps").$type<ProjectTeamDraft["steps"]>().notNull(),
+  ssotPaths: jsonb("ssot_paths").$type<string[]>().notNull().default([]),
   revision: integer("revision").notNull().default(1),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),

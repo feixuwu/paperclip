@@ -1258,19 +1258,37 @@ export function buildIssueMonitorClearedPatch(input: {
 export function applyIssueExecutionPolicyTransition(input: TransitionInput): TransitionResult {
   const frozen = input.issue.executionState?.teamReview ? parseIssueExecutionState(input.issue.executionState) : null;
   const review = frozen?.teamReview;
+  let routedReturnAgentId: string | null = null;
   if (review) {
     const stage = input.policy?.stages[0];
-    // The team launch authorized this pair only. Monitor edits cannot swap in
-    // another reviewer, relax the bound or remove the escalation path.
+    // The team launch authorized this reviewer and its configured return targets
+    // only. Monitor edits cannot swap in another reviewer, relax the bound or
+    // remove the escalation path.
     if (input.policy?.maxReviewRounds !== review.maxReturns + 1 || input.policy.stages.length !== 1 ||
         stage?.type !== "review" || stage.id !== review.stageId || stage.participants.length !== 1 ||
         stage.participants[0].agentId !== review.reviewerAgentId) {
       throw unprocessable("本轮的复核人和退回上限已固定。要改变规则，请编辑团队并发起新的流程。");
     }
     const requested = nextAssigneeIds({...input,stagePatch:{}});
-    if (input.actor.agentId && (requested.assigneeAgentId !== (input.issue.assigneeAgentId ?? null) ||
-        requested.assigneeUserId !== (input.issue.assigneeUserId ?? null))) {
-      throw unprocessable("请通过提交复核或退回交接，不要手动改派本轮任务。");
+    const assigneeChanged =
+      requested.assigneeAgentId !== (input.issue.assigneeAgentId ?? null) ||
+      requested.assigneeUserId !== (input.issue.assigneeUserId ?? null);
+    if (input.actor.agentId && assigneeChanged) {
+      const authorizedReturnAgents = new Set<string>([
+        review.agentId,
+        ...(review.alternateTargets ?? []).map(target => target.agentId),
+      ]);
+      const isReviewerRoutingReturn =
+        input.actor.agentId === review.reviewerAgentId &&
+        input.issue.status === "in_review" &&
+        input.requestedStatus === "in_progress" &&
+        requested.assigneeUserId === null &&
+        typeof requested.assigneeAgentId === "string" &&
+        authorizedReturnAgents.has(requested.assigneeAgentId);
+      if (!isReviewerRoutingReturn) {
+        throw unprocessable("请通过提交复核或退回交接，不要手动改派本轮任务。");
+      }
+      routedReturnAgentId = requested.assigneeAgentId;
     }
   }
   const stageResult = applyIssueExecutionStageTransition(input);
@@ -1282,9 +1300,19 @@ export function applyIssueExecutionPolicyTransition(input: TransitionInput): Tra
     if (next.status === "changes_requested" && (next.changesRequestedCount ?? 0) > review.maxReturns) {
       throw unprocessable("已达到自动退回上限，缺少可接手的负责人，流程已暂停。");
     }
+    const routedReturnAssignee =
+      routedReturnAgentId && next.status === "changes_requested"
+        ? { type: "agent" as const, agentId: routedReturnAgentId, userId: null }
+        : null;
+    if (routedReturnAssignee) {
+      stageResult.patch.assigneeAgentId = routedReturnAssignee.agentId;
+      stageResult.patch.assigneeUserId = null;
+    }
     stageResult.patch.executionState = {
-      ...stageResult.patch.executionState, teamReview:review,
-      ...(next.status === "completed" ? {changesRequestedCount:Math.min(review.maxReturns, frozen?.changesRequestedCount ?? 0)} : {}),
+      ...stageResult.patch.executionState,
+      teamReview: review,
+      ...(routedReturnAssignee ? { returnAssignee: routedReturnAssignee } : {}),
+      ...(next.status === "completed" ? { changesRequestedCount: Math.min(review.maxReturns, frozen?.changesRequestedCount ?? 0) } : {}),
     };
   }
   return stageResult;

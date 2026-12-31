@@ -355,6 +355,217 @@ describeEmbeddedPostgres("project list archived route defaults", () => {
     expect(wake).toHaveBeenCalledTimes(3);
   });
 
+  it("supports multi-milestone gates, SSOT brief injection, and opt-in team revision upgrades", async () => {
+    const { companyId, activeProjectId: projectId } = await seed();
+    const app = createApp(db, boardActor(companyId));
+    const [lead, maker] = await db.insert(agents).values([{ companyId, name: "Lead" }, { companyId, name: "Maker" }]).returning();
+    const base = "/api/companies/" + companyId;
+    const team = {
+      name: "Milestone studio",
+      purpose: "Ship real game milestones",
+      leadAgentId: lead.id,
+      ssotPaths: ["docs/GDD.md", "docs/ARCHITECTURE.md"],
+      members: [lead, maker].map(a => ({ agentId: a.id, role: a.name, responsibility: "", managerId: a === lead ? null : lead.id })),
+      steps: [
+        { title: "Pitch & GDD", agentId: lead.id, instruction: "Write concept doc", parallel: false, gateLabel: "概念立项" },
+        { title: "Build prototype", agentId: maker.id, instruction: "Build v1 prototype", parallel: false, endsPrototype: true },
+        { title: "Ship production", agentId: maker.id, instruction: "Build final game", parallel: false },
+      ],
+    };
+    await request(app).post(base + "/project-teams").send({ ...team, ssotPaths: ["../secret.md"] }).expect(400);
+    await request(app).post(base + "/project-teams").send({ ...team, ssotPaths: ["/etc/passwd"] }).expect(400);
+    const { body: saved } = await request(app).post(base + "/project-teams").send(team).expect(201);
+    expect(saved.ssotPaths).toEqual(["docs/GDD.md", "docs/ARCHITECTURE.md"]);
+    await request(app).patch("/api/projects/" + projectId).send({ teamId: saved.id }).expect(200);
+    const wake = vi.spyOn(assignment, "queueIssueAssignmentWakeup").mockImplementation(() => undefined);
+    const root = base + "/projects/" + projectId + "/team-work";
+    const input = { teamId: saved.id, revision: 1, requestId: randomUUID(), mode: "coordinated", title: "Empire", brief: "Turn-based strategy" };
+    const { body: first } = await request(app).post(root).send(input).expect(201);
+    expect(first.tasks).toHaveLength(1);
+    const [conceptTask] = await db.select().from(issues).where(eq(issues.id, first.tasks[0].id));
+    expect(conceptTask.description).toContain("单一真相源（SSOT）");
+    expect(conceptTask.description).toContain("docs/GDD.md");
+    expect(conceptTask.description).toContain(".paperclip-tmp/");
+
+    await db.update(issues).set({ status: "done", completedAt: new Date() }).where(eq(issues.id, first.tasks[0].id));
+    const current = async () => (await request(app).get(root + "/reviews").expect(200)).body[0];
+    const r0 = await current();
+    expect(r0).toMatchObject({
+      ready: true,
+      teamRevision: 1,
+      round: { phase: "milestone", phaseIndex: 0, phaseLabel: "概念立项", number: 1 },
+    });
+    expect(r0.canUpgradeTeamRevision).toBeFalsy();
+    expect(r0.phases.map((p: { label: string }) => p.label)).toEqual(["概念立项", "原型", "正式产品"]);
+
+    // Update the team to revision 2 with updated prototype instructions and SSOT paths.
+    await request(app).patch(base + "/project-teams/" + saved.id).send({
+      revision: 1,
+      team: {
+        ...team,
+        ssotPaths: ["docs/GDD.md", "docs/BALANCING.md"],
+        steps: [
+          team.steps[0],
+          { ...team.steps[1], instruction: "Build v2 prototype with balance sheet" },
+          team.steps[2],
+        ],
+      },
+    }).expect(200);
+    const r0BeforeUpgrade = await current();
+    expect(r0BeforeUpgrade).toMatchObject({ teamRevision: 1, latestTeamRevision: 2, canUpgradeTeamRevision: true });
+
+    // Reject combining useLatestTeamRevision with restartFromStep.
+    const route = root + "/reviews/" + r0BeforeUpgrade.id;
+    await request(app).post(route).send({
+      roundId: r0BeforeUpgrade.round.id,
+      decision: "return",
+      feedback: "重做",
+      evidence: r0BeforeUpgrade.evidence,
+      useLatestTeamRevision: true,
+      restartFromStep: 0,
+    }).expect(400);
+
+    // Approve phase 0 with opt-in upgrade to revision 2.
+    const { body: proto } = await request(app).post(route).send({
+      roundId: r0BeforeUpgrade.round.id,
+      decision: "approve",
+      feedback: "立项通过，进入原型",
+      evidence: r0BeforeUpgrade.evidence,
+      useLatestTeamRevision: true,
+    }).expect(201);
+    expect(proto.tasks).toHaveLength(1);
+    const [protoTask] = await db.select().from(issues).where(eq(issues.id, proto.tasks[0].id));
+    expect(protoTask.description).toContain("Build v2 prototype with balance sheet");
+    expect(protoTask.description).toContain("docs/BALANCING.md");
+    expect(protoTask.description).toContain("概念立项");
+
+    await db.update(issues).set({ status: "done", completedAt: new Date() }).where(eq(issues.id, proto.tasks[0].id));
+    const r1 = await current();
+    expect(r1).toMatchObject({
+      ready: true,
+      teamRevision: 2,
+      round: { phase: "prototype", phaseIndex: 1, phaseLabel: "原型", number: 1, teamRevision: 2 },
+    });
+    expect(r1.canUpgradeTeamRevision).toBeFalsy();
+
+    // Approve phase 1 -> enters production (phaseIndex 2) and carries both prior phases in context.
+    const { body: prod } = await request(app).post(route).send({
+      roundId: r1.round.id,
+      decision: "approve",
+      feedback: "原型手感不错，进入量产",
+      evidence: r1.evidence,
+    }).expect(201);
+    expect(prod.tasks).toHaveLength(1);
+    const [prodTask] = await db.select().from(issues).where(eq(issues.id, prod.tasks[0].id));
+    expect(prodTask.description).toContain("立项通过，进入原型");
+    expect(prodTask.description).toContain("原型手感不错，进入量产");
+
+    await db.update(issues).set({ status: "done", completedAt: new Date() }).where(eq(issues.id, prod.tasks[0].id));
+    const r2 = await current();
+    expect(r2.round).toMatchObject({ phase: "production", phaseIndex: 2, phaseLabel: "正式产品", number: 1 });
+    const finalRes = await request(app).post(route).send({
+      roundId: r2.round.id,
+      decision: "approve",
+      feedback: "可以发布",
+      evidence: r2.evidence,
+    }).expect(200);
+    expect(finalRes.body.tasks).toEqual([]);
+    expect((await current()).round.decision).toBe("approve");
+    expect(wake).toHaveBeenCalledTimes(3);
+  });
+
+  it("supports multi-target reviewer return routing while enforcing allowlist and escalation caps", async () => {
+    const { companyId, activeProjectId } = await seed();
+    const app = createApp(db, boardActor(companyId));
+    const people = await db.insert(agents).values(["制作人", "主程", "主策划", "测试"].map(name => ({ companyId, name }))).returning();
+    const [producer, engineer, designer, qa] = people;
+    const team = {
+      name: "Triage studio",
+      purpose: "Route QA findings by fault type",
+      leadAgentId: producer.id,
+      members: people.map(a => ({ agentId: a.id, role: a.name, responsibility: "", managerId: a === producer ? null : producer.id })),
+      steps: [
+        { agentId: producer.id, title: "启动", instruction: "明确目标", parallel: false },
+        {
+          agentId: qa.id,
+          title: "综合验收测试",
+          instruction: "根据缺陷类型分流退回",
+          parallel: false,
+          returnRule: {
+            condition: "代码或运行异常",
+            action: "修复程序缺陷并复测",
+            pass: "测试通过",
+            agentId: engineer.id,
+            maxReturns: 2,
+            alternateTargets: [
+              { condition: "玩法或数值体验问题", agentId: designer.id, action: "修订规则与数值后交回复核" },
+            ],
+          },
+        },
+      ],
+    };
+    const base = "/api/companies/" + companyId;
+    const { body: saved } = await request(app).post(base + "/project-teams").send(team).expect(201);
+    await request(app).patch("/api/projects/" + activeProjectId).send({ teamId: saved.id }).expect(200);
+    vi.spyOn(assignment, "queueIssueAssignmentWakeup").mockImplementation(() => undefined);
+    const { body } = await request(app).post(base + "/projects/" + activeProjectId + "/team-work").send({
+      teamId: saved.id, revision: 1, requestId: randomUUID(), mode: "ordered", title: "Battle", brief: "Playtest build",
+    }).expect(201);
+    const [, qaTask] = body.tasks;
+    const [issue] = await db.select().from(issues).where(eq(issues.id, qaTask.id));
+    expect(issue.description).toContain("支持按问题类型分流");
+    expect(issue.description).toContain(designer.id);
+    const policy = normalizeIssueExecutionPolicy(issue.executionPolicy)!;
+    let current = { ...issue, status: "in_progress" };
+    function decide(actor: string, status: string, comment: string, assigneeAgentId?: string) {
+      const transition = applyIssueExecutionPolicyTransition({
+        issue: current,
+        policy,
+        actor: { agentId: actor },
+        requestedStatus: status,
+        requestedAssigneePatch: assigneeAgentId ? { assigneeAgentId } : {},
+        commentBody: comment,
+      });
+      current = { ...current, status, ...transition.patch };
+      return transition;
+    }
+
+    // Default submitter (engineer) submits to QA.
+    decide(engineer.id, "done", "提交试玩版");
+    expect(current.status).toBe("in_review");
+    expect(current.assigneeAgentId).toBe(qa.id);
+
+    // QA rejects unauthorized target (producer is not in default or alternateTargets).
+    expect(() => decide(qa.id, "in_progress", "转给无关成员", producer.id)).toThrow();
+
+    // QA routes return #1 to alternate target (designer) for gameplay balance.
+    const r1 = decide(qa.id, "in_progress", "中期经济雪球过快，需要策划调整数值", designer.id);
+    expect(r1.decision?.outcome).toBe("changes_requested");
+    expect(current.assigneeAgentId).toBe(designer.id);
+    expect(parseIssueExecutionState(current.executionState)).toMatchObject({
+      changesRequestedCount: 1,
+      returnAssignee: { type: "agent", agentId: designer.id },
+    });
+
+    // Designer resubmits back to QA.
+    decide(designer.id, "in_review", "已更新数值表并同步实现");
+    expect(current.status).toBe("in_review");
+    expect(current.assigneeAgentId).toBe(qa.id);
+
+    // QA routes return #2 to default target (engineer) for a crash bug.
+    const r2 = decide(qa.id, "in_progress", "切换回合时偶现空指针", engineer.id);
+    expect(r2.decision?.outcome).toBe("changes_requested");
+    expect(current.assigneeAgentId).toBe(engineer.id);
+    expect(parseIssueExecutionState(current.executionState)?.changesRequestedCount).toBe(2);
+
+    // Engineer resubmits; return #3 exceeds maxReturns=2 and must escalate to human even if QA passes an alternate target.
+    decide(engineer.id, "in_review", "修复空指针");
+    decide(qa.id, "in_progress", "仍存在严重体验分歧", designer.id);
+    expect(current.status).toBe("in_review");
+    expect(current.assigneeAgentId).toBeNull();
+    expect(current.assigneeUserId).toBe("user-1");
+  });
+
   it("brings a complete earlier prototype into review without restarting it or treating delivery as approval", async () => {
     const {companyId,activeProjectId:projectId} = await seed();
     const app = createApp(db,boardActor(companyId));

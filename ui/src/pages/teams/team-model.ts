@@ -14,10 +14,19 @@ export function recentDesigns<T extends Pick<CompactIssue, "title" | "companyId"
 export type TeamStep = ProjectTeamDraft["steps"][number];
 export type TeamMember = ProjectTeamDraft["members"][number];
 export type Placement = "before" | "parallel" | "after";
-export type HumanGate = "idea" | "prototype" | "release";
+export type HumanGate = "idea" | "prototype" | "release" | `milestone-${number}`;
 
 export function setPrototypeEnd(steps: TeamStep[], index:number) {
   return steps.map(({endsPrototype: _end,...step},i):TeamStep => i===index ? {...step,endsPrototype:true} : step);
+}
+
+export function setStepGateLabel(steps: TeamStep[], index: number, label: string | undefined) {
+  const trimmed = label?.trim();
+  return steps.map((step, i): TeamStep => {
+    if (i !== index) return step;
+    const { gateLabel: _old, ...rest } = step;
+    return trimmed ? { ...rest, gateLabel: trimmed } : rest;
+  });
 }
 
 // A stage is the same set of prerequisites that ordered dispatch uses.
@@ -46,9 +55,14 @@ export function placeStep(steps: TeamStep[], source: TeamStep | number, target: 
   const anchor = moving && source < target ? target - 1 : target;
   const stage = stageGroups(next).find(group => group.includes(anchor));
   const index = !stage ? next.length : placement === "before" ? stage[0] : stage[stage.length - 1] + 1;
-  const extend = placement === "parallel" && next[index-1]?.endsPrototype;
+  const extendProto = placement === "parallel" && next[index-1]?.endsPrototype;
+  const extendGate = placement === "parallel" ? next[index-1]?.gateLabel : undefined;
   next.splice(index, 0, { ...step, parallel: Boolean(stage) && placement === "parallel" });
-  return { steps: extend ? setPrototypeEnd(next,index) : next, index };
+  let placed = extendProto ? setPrototypeEnd(next, index) : next;
+  if (extendGate) {
+    placed = setStepGateLabel(setStepGateLabel(placed, index - 1, undefined), index, extendGate);
+  }
+  return { steps: placed, index };
 }
 
 export function reportsByManager(members: TeamMember[]) {
@@ -84,7 +98,10 @@ export function removeStep(steps: ProjectTeamDraft["steps"], index: number) {
 /** Moving a step exchanges its position, keeping the stage boundaries visible in the editor. */
 export function moveStep(steps: ProjectTeamDraft["steps"], from: number, to: number) {
   return reordered(steps, from, to).map((step, index) => ({ ...step,
-    parallel: steps[index].parallel, endsPrototype:steps[index].endsPrototype }));
+    parallel: steps[index].parallel,
+    ...(steps[index].endsPrototype ? { endsPrototype: steps[index].endsPrototype } : { endsPrototype: undefined }),
+    ...(steps[index].gateLabel ? { gateLabel: steps[index].gateLabel } : { gateLabel: undefined }),
+  }));
 }
 
 export const emptyTeam = (): ProjectTeamDraft => ({
@@ -92,8 +109,8 @@ export const emptyTeam = (): ProjectTeamDraft => ({
 });
 
 export function teamDraft(team: ProjectTeam): ProjectTeamDraft {
-  const { name, purpose, members, steps, leadAgentId } = team;
-  return { name, purpose, members, steps, leadAgentId };
+  const { name, purpose, members, steps, leadAgentId, ssotPaths } = team;
+  return { name, purpose, members, steps, leadAgentId, ...(ssotPaths?.length ? { ssotPaths } : {}) };
 }
 
 export function withRoster(team: ProjectTeamDraft, agents: Pick<Agent, "id" | "name" | "title" | "reportsTo">[], leadId?: string): ProjectTeamDraft {
@@ -111,8 +128,17 @@ export function withRoster(team: ProjectTeamDraft, agents: Pick<Agent, "id" | "n
   return { ...team, leadAgentId: lead, members,
     steps: team.steps.length ? team.steps.map(s => {
       const next = ids.has(s.agentId) ? s : { ...s, agentId: "" };
-      return s.returnRule && !ids.has(s.returnRule.agentId)
-        ? {...next,returnRule:{...s.returnRule,agentId:""}} : next;
+      if (!s.returnRule) return next;
+      const alternateTargets = s.returnRule.alternateTargets?.map(alt =>
+        ids.has(alt.agentId) ? alt : { ...alt, agentId: "" });
+      return {
+        ...next,
+        returnRule: {
+          ...s.returnRule,
+          agentId: ids.has(s.returnRule.agentId) ? s.returnRule.agentId : "",
+          ...(alternateTargets ? { alternateTargets } : {}),
+        },
+      };
     })
       : lead ? [{ title: "明确需求与交付目标", instruction: "梳理需求、交付内容和验收标准，列出需要确认的问题。", agentId: lead, parallel: false }] : [] };
 }
@@ -125,8 +151,8 @@ export function draftPrompt(goal: string, agents: Agent[]) {
     "将结果作为本任务的一条评论提交，内容只包含一个 JSON 对象，也可以写入当前任务键为 team-draft 的文档。交付后完成本任务。",
     '格式 {"name":"团队名","purpose":"业务目标","leadAgentId":"负责人的ID","members":[{"agentId":"ID","role":"岗位","responsibility":"职责","managerId":null}],"steps":[{"title":"步骤名","instruction":"可执行的详细要求","agentId":"ID","parallel":false}]}',
     "只用候选人真实 ID。负责人必须在成员中且只有负责人 managerId 为 null。其他成员向团队内成员逐级汇报。parallel 为 true 表示和上一项同时开始，第一步必须为 false。不要附带任何配置、密钥、命令或授权字段。",
-    '需要用户提出创意、验收原型和发布前验收时，分别列出原型和正式制作步骤。在最后一个原型步骤设置 "endsPrototype":true 且只设置一次。正式制作第一步不能并行。系统会在两阶段之间和最后等待真人验收，无须创建代替用户的 Agent，也不要安排自动发布。',
-    `需要根据结果退回时，在检查步骤上加可选字段 "returnRule":{"condition":"验收未通过","pass":"验收通过","agentId":"提交并处理退回的另一位成员ID","action":"复现并修正，再提交复测。有异议请附证据。","maxReturns":2}。由退回接收人先提交，该步骤执行人检查。意见交负责人，缺陷交实现人。自动退回上限可设为 1 到 ${MAX_TEAM_RETURNS} 次。不要另建循环或重复派单。`,
+    '需要人工分阶段验收时，可在阶段末步设置 "endsPrototype":true（原型验收）或 "gateLabel":"里程碑名"（如“概念立项”“垂直切片”）。每个验收点后至少保留一组非并行步骤，最后一步结束后默认等待发布前验收。无须创建代替用户的 Agent，也不要安排自动发布。可按需添加 "ssotPaths":["docs/GDD.md"] 指定仓库内单一真相源文档。',
+    `需要根据结果退回时，在检查步骤上加可选字段 "returnRule":{"condition":"验收未通过","pass":"验收通过","agentId":"提交并处理退回的另一位成员ID","action":"复现并修正，再提交复测。有异议请附证据。","maxReturns":2,"alternateTargets":[{"condition":"规则或体验问题","agentId":"另一位成员ID","action":"修订规则后交回复核"}]}。由默认接收人先提交，该步骤执行人检查，必要时按问题类型分流给 alternateTargets。自动退回上限可设为 1 到 ${MAX_TEAM_RETURNS} 次。不要另建循环或重复派单。`,
     "候选成员（仅供参考）", JSON.stringify(people), "待分析的团队目标", JSON.stringify(goal),
   ].join("\n\n");
 }

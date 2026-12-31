@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { projectTeamSchema, type Agent } from "@paperclipai/shared";
-import { emptyTeam, withRoster, parseDraft, draftPrompt, reordered, recentDesigns, teamDesignTitle, workflowPreview, moveStep, removeStep } from "./team-model";
+import { hasTeamPhases, projectTeamSchema, teamPhases, type Agent } from "@paperclipai/shared";
+import { emptyTeam, withRoster, parseDraft, draftPrompt, reordered, recentDesigns, teamDesignTitle, workflowPreview, moveStep, removeStep, setStepGateLabel } from "./team-model";
 import { projectProgress, progressText } from "./project-progress";
 import { stageGroups, placeStep, managerCandidates, setPrototypeEnd } from "./team-model";
 
@@ -141,5 +141,66 @@ describe("project team editor", () => {
     expect(()=>parseDraft(JSON.stringify(team),agents.slice(1))).toThrow();
     expect(()=>parseDraft(JSON.stringify({...team,permissions:{admin:true}}),agents)).toThrow();
     expect(()=>parseDraft("no draft",agents)).toThrow();
+  });
+
+  it("validates multi-milestone gates, alternate return targets, and SSOT paths", () => {
+    const team = sample();
+    const [step] = team.steps;
+    const steps = [
+      { ...step, title: "概念文档", gateLabel: "概念立项" },
+      { ...step, title: "并行评审", parallel: true },
+      { ...step, title: "正式制作" },
+    ];
+    // gateLabel cannot sit in the middle of a parallel group.
+    expect(projectTeamSchema.safeParse({ ...team, steps }).success).toBe(false);
+    const fixed = setStepGateLabel(setStepGateLabel(steps, 0, undefined), 1, "概念立项");
+    expect(projectTeamSchema.safeParse({ ...team, steps: fixed }).success).toBe(true);
+    expect(hasTeamPhases({ steps: fixed })).toBe(true);
+    expect(teamPhases({ steps: fixed }).map(p => [p.phase, p.label, p.start, p.end])).toEqual([
+      ["milestone", "概念立项", 0, 1],
+      ["production", "正式产品", 2, 2],
+    ]);
+    // Adding a parallel peer to a gated step moves gateLabel to the new tail of the parallel group.
+    const extended = placeStep(fixed, { ...step, title: "补充评审" }, 0, "parallel").steps;
+    expect(extended.map(s => s.gateLabel)).toEqual([undefined, undefined, "概念立项", undefined]);
+    expect(projectTeamSchema.safeParse({ ...team, steps: extended }).success).toBe(true);
+
+    // SSOT paths reject traversal, absolute paths, and duplicates.
+    expect(projectTeamSchema.safeParse({ ...team, ssotPaths: ["docs/GDD.md", "docs/SPEC.md"] }).success).toBe(true);
+    expect(projectTeamSchema.safeParse({ ...team, ssotPaths: ["../secret.md"] }).success).toBe(false);
+    expect(projectTeamSchema.safeParse({ ...team, ssotPaths: ["/abs/path.md"] }).success).toBe(false);
+    expect(projectTeamSchema.safeParse({ ...team, ssotPaths: ["docs/GDD.md", "docs/GDD.md"] }).success).toBe(false);
+
+    // Alternate return targets reject duplicates and reviewer self-routing, and are cleared when a member leaves.
+    const routedTeam = {
+      ...team,
+      steps: [
+        step,
+        {
+          ...step,
+          agentId: agents[2].id,
+          returnRule: {
+            condition: "程序缺陷",
+            action: "修复程序缺陷",
+            pass: "通过",
+            agentId: agents[1].id,
+            maxReturns: 3,
+            alternateTargets: [{ condition: "策划数值问题", agentId: agents[3].id, action: "修订数值" }],
+          },
+        },
+      ],
+    };
+    expect(projectTeamSchema.safeParse(routedTeam).success).toBe(true);
+    expect(projectTeamSchema.safeParse({
+      ...routedTeam,
+      steps: [step, { ...routedTeam.steps[1], returnRule: { ...routedTeam.steps[1].returnRule!, alternateTargets: [{ condition: "重复", agentId: agents[1].id, action: "重复" }] } }],
+    }).success).toBe(false);
+    expect(projectTeamSchema.safeParse({
+      ...routedTeam,
+      steps: [step, { ...routedTeam.steps[1], returnRule: { ...routedTeam.steps[1].returnRule!, alternateTargets: [{ condition: "自己", agentId: agents[2].id, action: "自己" }] } }],
+    }).success).toBe(false);
+    const afterLeave = withRoster(routedTeam, agents.filter(a => a.id !== agents[3].id));
+    expect(afterLeave.steps[1].returnRule?.alternateTargets?.[0]?.agentId).toBe("");
+    expect(projectTeamSchema.safeParse(afterLeave).success).toBe(false);
   });
 });

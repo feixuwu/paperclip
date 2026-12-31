@@ -3,7 +3,7 @@ import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import { type Db, projects, projectTeams, projectTeamRuns } from "@paperclipai/db";
 import {
-  decideTeamPhaseSchema, projectTeamSchema, prototypeEnd, startTeamWorkSchema, updateProjectTeamSchema,
+  decideTeamPhaseSchema, hasTeamPhases, projectTeamSchema, startTeamWorkSchema, teamPhases, updateProjectTeamSchema,
   type ProjectTeamDraft, type StartTeamWork, type TeamPhaseRound, type TeamWorkResult,
 } from "@paperclipai/shared";
 import { assertBoard, assertCompanyAccess, getActorInfo } from "./authz.js";
@@ -16,7 +16,7 @@ import { queueIssueAssignmentWakeup } from "../services/issue-assignment-wakeup.
 import { describeTeamWork, projectTeamService, validateTeamRoster } from "../services/project-teams.js";
 
 import {
-  adoptPrototype, inspectReviews, listTeamReviews, openRound, ownedRuns, phasePlan, type ReviewScope,
+  adoptPrototype, inspectReviews, listTeamReviews, openRound, ownedRuns, phasePlan, resolveRoundPhase, type ReviewScope,
 } from "../services/project-team-reviews.js";
 
 export function registerProjectTeamRoutes(router: Router, db: Db) {
@@ -100,14 +100,16 @@ export function registerProjectTeamRoutes(router: Router, db: Db) {
       const phase = round && phasePlan(team,input.title,input.brief,round,history);
       const work = describeTeamWork(phase ? {...team,steps:phase.steps} : team, names,
         phase ? {...input,brief:phase.brief,title:phase.title,
-          mode:(round?.phase === "production" || (round?.startStep ?? 0) > 0) ? "ordered" : input.mode} : input,
+          mode:((phase.phase.index > 0) || (round?.startStep ?? 0) > 0) ? "ordered" : input.mode} : input,
         !!phase, round?.startStep ?? 0);
       if (round && phase) {
         const count = phase.steps.length - phase.steps.findLastIndex(step=>!step.parallel);
         if (count > 1) round.deliveryCount = count;
       }
       for (const assigneeAgentId of new Set(work.flatMap(w => w.executionState
-        ? [w.agentId,w.executionState.teamReview.reviewerAgentId] : [w.agentId]))) {
+        ? [w.agentId,w.executionState.teamReview.reviewerAgentId,
+            ...(w.executionState.teamReview.alternateTargets?.map(t => t.agentId) ?? [])]
+        : [w.agentId]))) {
         const assignmentScope = { projectId, assigneeAgentId };
         const decision = await access.decide({ actor: req.actor, action: "tasks:assign",
           resource: { type: "issue", companyId, ...assignmentScope }, scope:assignmentScope });
@@ -184,8 +186,8 @@ export function registerProjectTeamRoutes(router: Router, db: Db) {
       if (!team || project.teamId !== team.id || team.revision !== input.revision) {
         throw conflict("项目或团队分工已改变，请重新确认后再发起。");
       }
-      if (prototypeEnd(team)<0) {
-        if (input.existingPrototype) throw conflict("请先在团队中设置原型和正式制作两个阶段。");
+      if (!hasTeamPhases(team)) {
+        if (input.existingPrototype) throw conflict("请先在团队中设置至少一个阶段验收点。");
         return {tasks:await batch.create(conn,team,input)};
       }
       requirePerson(req);
@@ -193,7 +195,8 @@ export function registerProjectTeamRoutes(router: Router, db: Db) {
       const [prior] = await tx.select().from(projectTeamRuns)
         .where(and(ownedRuns(scope),eq(projectTeamRuns.requestId,input.requestId)));
       if (prior) return {tasks:prior.rounds[0].tasks,reviewId:prior.id};
-      const round = openRound("prototype",1);
+      const firstPhase = teamPhases(team)[0]!;
+      const round = openRound(firstPhase,1,{teamRevision:team.revision});
       if (input.existingPrototype) {
         const allowed = await access.decide({actor:req.actor,action:"issue:read",resource:{
           type:"issue",companyId,issueId:input.existingPrototype.taskId,
@@ -203,10 +206,10 @@ export function registerProjectTeamRoutes(router: Router, db: Db) {
       } else {
         round.tasks = await batch.create(conn,team,input,round);
       }
-      const {name,purpose,leadAgentId,members,steps} = team;
+      const {name,purpose,leadAgentId,members,steps,ssotPaths} = team;
       const [run] = await tx.insert(projectTeamRuns).values({
         companyId,projectId,ownerUserId,requestId:input.requestId,teamId:team.id,teamRevision:team.revision,
-        team:{name,purpose,leadAgentId,members,steps},mode:input.mode,title:input.title,idea:input.brief,rounds:[round],
+        team:{name,purpose,leadAgentId,members,steps,...(ssotPaths?.length ? {ssotPaths} : {})},mode:input.mode,title:input.title,idea:input.brief,rounds:[round],
       }).returning({id:projectTeamRuns.id});
       await batch.record(conn,run.id,input.existingPrototype ? "project_team.prototype_imported" : "project_team.idea_submitted",
         {teamId:team.id,teamRevision:team.revision,roundId:round.id,taskIds:round.tasks.map(t=>t.id)});
@@ -242,19 +245,55 @@ export function registerProjectTeamRoutes(router: Router, db: Db) {
         files:current.files,decidedAt:new Date().toISOString()};
       const history = [...current.history,decided];
       const accepted = verdict.decision === "approve";
-      const next = accepted
-        ? decided.phase === "prototype" ? openRound("production",1) : null
-        : openRound(decided.phase,decided.number+1,verdict.restartFromStep);
+      const priorPhase = resolveRoundPhase(run.team, decided);
+      let activeTeam: ProjectTeamDraft = run.team;
+      let activeRevision = run.teamRevision;
+      let upgradedFromRevision: number | undefined;
+      if (verdict.useLatestTeamRevision && !(accepted && priorPhase.isFinal)) {
+        const [live] = await tx.select().from(projectTeams)
+          .where(and(eq(projectTeams.companyId,scope.companyId),eq(projectTeams.id,run.teamId))).for("share");
+        if (!live || !hasTeamPhases(live)) {
+          throw conflict("团队已删除或缺少有效的阶段验收安排，无法升级到最新流程。");
+        }
+        if (live.revision > run.teamRevision) {
+          upgradedFromRevision = run.teamRevision;
+          activeRevision = live.revision;
+          const {name,purpose,leadAgentId,members,steps,ssotPaths} = live;
+          activeTeam = {name,purpose,leadAgentId,members,steps,...(ssotPaths?.length ? {ssotPaths} : {})};
+        }
+      }
+      const activePhases = teamPhases(activeTeam);
+      let next: TeamPhaseRound | null = null;
+      if (accepted) {
+        if (!priorPhase.isFinal) {
+          const targetPhase = activePhases[priorPhase.index + 1];
+          if (!targetPhase) throw conflict("团队最新流程缺少对应的下一阶段，请核对阶段设置。");
+          next = openRound(targetPhase, 1, { teamRevision: activeRevision });
+        }
+      } else {
+        const targetPhase = activePhases[priorPhase.index];
+        if (!targetPhase) throw conflict("团队最新流程缺少当前阶段，请核对阶段设置。");
+        next = openRound(targetPhase, decided.number + 1, {
+          startStep: verdict.restartFromStep,
+          teamRevision: activeRevision,
+        });
+      }
       if (next) {
-        next.tasks = await batch.create(conn,{...run.team,id:run.teamId,revision:run.teamRevision},{
-          title:run.title,brief:run.idea,mode:run.mode,teamId:run.teamId,revision:run.teamRevision,requestId:run.requestId,
+        next.tasks = await batch.create(conn,{...activeTeam,id:run.teamId,revision:activeRevision},{
+          title:run.title,brief:run.idea,mode:run.mode,teamId:run.teamId,revision:activeRevision,requestId:run.requestId,
         },next,history);
         history.push(next);
       }
-      await tx.update(projectTeamRuns).set({rounds:history,updatedAt:new Date()}).where(match);
+      await tx.update(projectTeamRuns).set({
+        ...(upgradedFromRevision ? {team:activeTeam,teamRevision:activeRevision} : {}),
+        rounds:history,updatedAt:new Date(),
+      }).where(match);
       await batch.record(conn,run.id,accepted?"project_team.phase_approved":"project_team.phase_returned",{
-        phase:decided.phase,number:decided.number,roundId:decided.id,evidence:decided.evidence,
-        nextRoundId:next?.id,...(next?.startStep ? {startStep:next.startStep} : {}),taskIds:next?.tasks.map(t=>t.id),
+        phase:decided.phase,phaseIndex:priorPhase.index,phaseLabel:priorPhase.label,number:decided.number,
+        roundId:decided.id,evidence:decided.evidence,
+        nextRoundId:next?.id,...(next?.startStep ? {startStep:next.startStep} : {}),
+        ...(upgradedFromRevision ? {upgradedFromRevision,teamRevision:activeRevision} : {}),
+        taskIds:next?.tasks.map(t=>t.id),
       });
       return next?.tasks ?? [];
     });

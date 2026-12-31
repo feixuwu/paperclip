@@ -1,0 +1,1 @@
+ALTER TABLE "project_teams" ADD COLUMN "ssot_paths" jsonb DEFAULT '[]'::jsonb NOT NULL;

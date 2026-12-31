@@ -3,7 +3,7 @@ import {
   ArrowDown, ArrowRight, ArrowUp, Check, ChevronRight, Crown, GitFork, Info,
   Network, Pencil, Plus, Settings2, Trash2, Undo2, UserPlus, Users, Workflow,
 } from "lucide-react";
-import { prototypeEnd, type Agent, type ProjectTeamDraft } from "@paperclipai/shared";
+import { hasTeamPhases, prototypeEnd, teamPhases, type Agent, type ProjectTeamDraft } from "@paperclipai/shared";
 import { AgentAvatar } from "@/components/AgentAvatar";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -13,7 +13,7 @@ import { Link } from "@/lib/router";
 import { MemberGraph, StepGraph, TeamDiagram } from "./TeamGraph";
 import { TeamReturnPanel } from "./TeamReturnPanel";
 import {
-  managerCandidates, moveStep, placeStep, removeStep, setPrototypeEnd, stageGroups, withRoster,
+  managerCandidates, moveStep, placeStep, removeStep, setPrototypeEnd, setStepGateLabel, stageGroups, withRoster,
   type HumanGate, type Placement, type TeamMember, type TeamStep,
 } from "./team-model";
 
@@ -118,6 +118,12 @@ function Overview({team, roster, groups, onMember, onStep, onBranch}: {
         </button>)}
       </div>)}
     </section>}
+    {!!team.ssotPaths?.length && <section className="flex flex-col gap-1.5 border-t pt-3">
+      <h4 className="text-xs font-medium text-muted-foreground">单一真相源（SSOT）</h4>
+      <ul className="space-y-1 font-mono text-xs text-muted-foreground">
+        {team.ssotPaths.map(path => <li key={path} className="wrap-anywhere">{path}</li>)}
+      </ul>
+    </section>}
     {groups.length > 1 && <div className="border-t pt-3">
       <StepLinks team={team} indexes={groups[groups.length-1]} onStep={onStep} title="最后由谁收尾" icon={<Check className="size-4"/>}/>
     </div>}
@@ -153,15 +159,34 @@ function GateDetails({gate,team,onStep,edit,children}:{
   gate:HumanGate;team:ProjectTeamDraft;onStep:(step:number)=>void;edit?:()=>void;children:ReactNode;
 }) {
   const boundary = prototypeEnd(team);
+  const phases = teamPhases(team);
+  const lastPhase = phases.at(-1);
+  if (gate.startsWith("milestone-")) {
+    const end = Number(gate.slice("milestone-".length));
+    const phase = phases.find(p => p.end === end);
+    const next = phase ? phases[phase.index + 1] : undefined;
+    return <>
+      <h3 className="text-lg font-semibold">由你验收「{phase?.label ?? "阶段"}」</h3>
+      <p className={noteStyle}>
+        完成本阶段后由你亲自验收。通过后才会进入{next ? `「${next.label}」` : "下一阶段"}；退回时可选择整阶段重做或定向迭代。
+      </p>
+      {next && team.steps[next.start] && <StepLinks title={`通过后，从这里开始「${next.label}」`} team={team} indexes={[next.start]} onStep={onStep} icon={<ArrowDown className="size-4"/>}/>}
+      {phase && team.steps[phase.start] && <StepLinks title="退回后，默认从这里重做" team={team} indexes={[phase.start]} onStep={onStep} icon={<Undo2 className="size-4"/>}/>}
+      {edit && <Button size="sm" variant="outline" onClick={edit}><Pencil/>调整验收安排</Button>}
+      {children}
+    </>;
+  }
+  const protoPhase = phases.find(p => p.phase === "prototype");
+  const nextAfterProto = protoPhase ? phases[protoPhase.index + 1] : undefined;
   const point = {
-    idea:{title:"由你提出创意",text:"在项目页写下你的想法和希望验证的体验。提交后，团队只会制作原型。",start:0},
-    prototype:{title:"由你验收原型",text:"你可以先试玩。满意了才开始正式制作。如果方向不对，写下原因，团队会从头设计一版新原型。旧版本会保留。",start:0},
-    release:{title:"由你做发布前验收",text:"不满意就退回正式制作，已通过的原型不变。验收通过只标记为可以发布，不会自动对外发布。",start:boundary+1},
-  }[gate];
+    idea:{title:"由你提出创意",text:`在项目页写下你的想法和希望验证的体验。提交后，团队只会启动「${phases[0]?.label ?? "原型"}」阶段。`,start:0},
+    prototype:{title:"由你验收原型",text:"你可以先试玩。满意了才进入下一阶段。如果方向不对，写下原因，团队会重做原型或按你的选择定向迭代。旧版本会保留。",start:protoPhase?.start ?? 0},
+    release:{title:"由你做发布前验收",text:"不满意就退回正式制作，之前通过的里程碑和原型保持不变。验收通过只标记为可以发布，不会自动对外发布。",start:lastPhase?.start ?? boundary+1},
+  }[gate as "idea"|"prototype"|"release"];
   return <>
     <h3 className="text-lg font-semibold">{point.title}</h3>
     <p className={noteStyle}>{point.text}</p>
-    {gate==="prototype" && team.steps[boundary+1] && <StepLinks title="通过后，从这里开始正式制作" team={team} indexes={[boundary+1]} onStep={onStep} icon={<ArrowDown className="size-4"/>}/>}
+    {gate==="prototype" && team.steps[nextAfterProto?.start ?? boundary+1] && <StepLinks title={`通过后，从这里开始${nextAfterProto?.label ?? "正式制作"}`} team={team} indexes={[nextAfterProto?.start ?? boundary+1]} onStep={onStep} icon={<ArrowDown className="size-4"/>}/>}
     {team.steps[point.start] && <StepLinks title={gate==="idea"?"提交后交给":"退回后，从这里重做"} team={team}
       indexes={[point.start]} onStep={onStep} icon={gate==="idea"?<ArrowDown className="size-4"/>:<Undo2 className="size-4"/>}/>}
     {edit && <Button size="sm" variant="outline" onClick={edit}><Pencil/>调整验收安排</Button>}
@@ -207,6 +232,9 @@ function StepDetails({ team, roster, groups, index, onStep, onMember, change, in
   const peers = groups[stage].filter(i => i !== index);
   const next = groups[stage+1], previous = groups[stage-1];
   const boundary = prototypeEnd(team);
+  const phased = hasTeamPhases(team);
+  const prevGateStep = previous?.map(i => team.steps[i]).find(s => s?.endsPrototype || s?.gateLabel);
+  const currGateStep = groups[stage].map(i => team.steps[i]).find(s => s?.endsPrototype || s?.gateLabel);
   const links = { team, onStep };
   function update(data: Partial<TeamStep>, field?: string) {
     change?.(team.steps.map((s, i) => i === index ? { ...s, ...data } : s), index, field);
@@ -231,7 +259,16 @@ function StepDetails({ team, roster, groups, index, onStep, onMember, change, in
       <label className={labelStyle}>执行人
         <NativeSelect className={selectStyle} aria-label="执行人" value={step.agentId} onChange={e => update({
           agentId:e.target.value,
-          ...(step.returnRule && step.returnRule.agentId === e.target.value ? {returnRule:{...step.returnRule,agentId:""}} : {}),
+          ...(step.returnRule ? {
+            returnRule: {
+              ...step.returnRule,
+              agentId: step.returnRule.agentId === e.target.value ? "" : step.returnRule.agentId,
+              ...(step.returnRule.alternateTargets ? {
+                alternateTargets: step.returnRule.alternateTargets.map(alt =>
+                  alt.agentId === e.target.value ? { ...alt, agentId: "" } : alt),
+              } : {}),
+            },
+          } : {}),
         })}>
           <option value="">选择执行人</option>
           {team.members.map(m => <option value={m.agentId} key={m.agentId}>{memberLabel(roster,m)}</option>)}
@@ -241,6 +278,13 @@ function StepDetails({ team, roster, groups, index, onStep, onMember, change, in
         <Textarea rows={4} className="max-h-60 min-h-28 font-normal leading-relaxed" value={step.instruction} maxLength={2400}
           placeholder="要参考什么、做哪些事、交给下一步什么结果？" onChange={e => update({instruction:e.target.value},"instruction")}/>
       </label>
+      {!step.endsPrototype && Boolean(next) && groups[stage].at(-1) === index && (
+        <label className={labelStyle}>里程碑验收点（选填）
+          <Input value={step.gateLabel ?? ""} maxLength={40} placeholder="留空表示直接继续，例如：概念立项 / 垂直切片"
+            onChange={e => change(setStepGateLabel(team.steps, index, e.target.value), index, "gateLabel")}/>
+          <span className="text-xs font-normal text-muted-foreground">填写后，本组结束时会暂停等待发起人验收，通过后再进入下一阶段。</span>
+        </label>
+      )}
     </> : <>
       <h3 className="text-lg font-semibold leading-snug wrap-anywhere">{step.title}</h3>
       <p className={noteStyle}>{step.instruction}</p>
@@ -273,12 +317,12 @@ function StepDetails({ team, roster, groups, index, onStep, onMember, change, in
       </div>}
     </section>}
     <div className="flex flex-col gap-3 border-t pt-4">
-      {!previous && <p className="text-sm text-muted-foreground">{boundary>=0 ? "你提交创意后，团队从这里开始做原型。" : "项目启动时，从这里开始。"}</p>}
-      <StepLinks {...links} indexes={previous} title={previous?.includes(boundary) ? "先等你验收原型，通过后才能开工" : previous?.length > 1 ? "等以下步骤都完成，再开始" : "先等这一步完成"} icon={<ArrowDown className="size-4"/>}/>
+      {!previous && <p className="text-sm text-muted-foreground">{phased ? (boundary >= 0 ? "你提交创意后，团队从这里开始做原型。" : `你提交创意后，团队从这里开始「${teamPhases(team)[0]?.label ?? "第一阶段"}」。`) : "项目启动时，从这里开始。"}</p>}
+      <StepLinks {...links} indexes={previous} title={prevGateStep ? (prevGateStep.endsPrototype ? "先等你验收原型，通过后才能开工" : `先等你验收「${prevGateStep.gateLabel}」，通过后才能开工`) : previous?.length > 1 ? "等以下步骤都完成，再开始" : "先等这一步完成"} icon={<ArrowDown className="size-4"/>}/>
       <StepLinks {...links} indexes={peers} title="同时进行的工作" icon={<GitFork className="size-4"/>}/>
-      <StepLinks {...links} indexes={next} title={groups[stage].includes(boundary) ? "你验收通过后，交给" : peers.length ? "这组都做完后，交给谁" : next?.length > 1 ? "完成后，同时交给" : "完成后交给谁"}
+      <StepLinks {...links} indexes={next} title={currGateStep ? "你验收通过后，交给" : peers.length ? "这组都做完后，交给谁" : next?.length > 1 ? "完成后，同时交给" : "完成后交给谁"}
         icon={<ArrowRight className="size-4"/>}/>
-      {!next && <p className="text-sm text-muted-foreground">{boundary>=0 ? "完成后交给你做发布前验收。" : "这是最后一组，完成后流程结束。"}</p>}
+      {!next && <p className="text-sm text-muted-foreground">{phased ? "完成后交给你做发布前验收。" : "这是最后一组，完成后流程结束。"}</p>}
     </div>
   </>;
 }
@@ -293,7 +337,9 @@ function MemberDetails({ team, roster, member, onStep, onBranch, onMember, onEdi
   const manager = team.members.find(m => m.agentId === member.managerId);
   const reports = team.members.filter(m => m.managerId === member.agentId);
   const tasks = team.steps.flatMap((s, i) => s.agentId === member.agentId ? [i] : []);
-  const returns = team.steps.flatMap((s, i) => s.returnRule?.agentId === member.agentId ? [i] : []);
+  const returns = team.steps.flatMap((s, i) =>
+    (s.returnRule?.agentId === member.agentId ||
+      s.returnRule?.alternateTargets?.some(alt => alt.agentId === member.agentId)) ? [i] : []);
   const leader = team.leadAgentId === member.agentId;
   return <>
     <div className="flex items-center gap-3">
@@ -385,7 +431,9 @@ export function TeamWorkspace({team, agents, focus, onFocus, onChange, onEdit}: 
   const step = Math.max(0,Math.min(focus.step,team.steps.length-1));
   const member = team.members.find(m => m.agentId === focus.member) ?? team.members.find(m => m.agentId === team.leadAgentId);
   const boundary = prototypeEnd(team);
-  const gate = boundary>=0 && (panel==="idea" || panel==="prototype" || panel==="release") ? panel : undefined;
+  const phased = hasTeamPhases(team);
+  const gate = phased && (panel==="idea" || panel==="prototype" || panel==="release" || panel?.startsWith("milestone-"))
+    ? panel as HumanGate : undefined;
   const active = gate ?? (panel === "overview" ? "overview" : view === "flow" ? String(step) : member?.agentId ?? "");
   const inspector = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
@@ -399,7 +447,13 @@ export function TeamWorkspace({team, agents, focus, onFocus, onChange, onEdit}: 
     return {view:"org",member:id,step:assigned < 0 ? step : assigned};
   }
   const onStep = (index: number) => onFocus(stepFocus(index));
-  const onGate = (point:HumanGate) => onFocus({...stepFocus(point==="idea"?0:point==="prototype"?boundary:team.steps.length-1),panel:point});
+  const onGate = (point:HumanGate) => {
+    const targetStep = point === "idea" ? 0
+      : point === "prototype" ? Math.max(0, boundary)
+      : point.startsWith("milestone-") ? Number(point.slice("milestone-".length))
+      : team.steps.length - 1;
+    onFocus({...stepFocus(targetStep),panel:point});
+  };
   const settings = onChange && <GateSettings team={team} groups={groups} change={index=>
     onChange({...team,steps:setPrototypeEnd(team.steps,index)},index<0 ? {...focus,panel:"settings"} : {...stepFocus(index),panel:"prototype"})}/>;
   function onBranch(index: number) {
@@ -483,13 +537,26 @@ export function TeamWorkspace({team, agents, focus, onFocus, onChange, onEdit}: 
     </TeamDiagram>
     <aside ref={inspector} aria-label="团队详情" className="team-map-inspector flex min-h-0 min-w-0 shrink-0 flex-col gap-4 overflow-y-auto overscroll-contain border-l bg-card p-4 text-sm sm:p-5">
       <div className="flex flex-col gap-4">
-        {panel === "overview" && boundary>=0 && <section className="flex flex-col gap-2">
-          <h3 className="font-semibold">需要你参与的三个环节</h3>
-          <div className="flex flex-wrap gap-1">
-            {(["idea","prototype","release"] as const).map((point,i)=>
-              <Button key={point} variant="outline" size="sm" onClick={()=>onGate(point)}>{i+1} {["提出创意","原型验收","发布前验收"][i]}</Button>)}
-          </div>
-        </section>}
+        {panel === "overview" && phased && (() => {
+          const phases = teamPhases(team);
+          const checkpoints: Array<{ gate: HumanGate; label: string }> = [
+            { gate: "idea", label: "提出创意" },
+            ...phases.map((p): { gate: HumanGate; label: string } =>
+              p.isFinal
+                ? { gate: "release", label: "发布前验收" }
+                : p.phase === "prototype"
+                  ? { gate: "prototype", label: "原型验收" }
+                  : { gate: `milestone-${p.end}`, label: `${p.label}验收` },
+            ),
+          ];
+          return <section className="flex flex-col gap-2">
+            <h3 className="font-semibold">{checkpoints.length === 3 ? "需要你参与的三个环节" : `需要你参与的 ${checkpoints.length} 个环节`}</h3>
+            <div className="flex flex-wrap gap-1">
+              {checkpoints.map((cp, i) =>
+                <Button key={cp.gate} variant="outline" size="sm" onClick={() => onGate(cp.gate)}>{i + 1} {cp.label}</Button>)}
+            </div>
+          </section>;
+        })()}
         {gate ? <GateDetails gate={gate} team={team} onStep={onStep} edit={onEdit}>{settings}</GateDetails> :
           panel === "overview" ? <Overview {...graph} groups={groups} onMember={onMember} onStep={onStep} onBranch={onBranch}/> :
           panel === "branch" && team.steps[step]?.returnRule ? <TeamReturnPanel {...graph} index={step} onBack={()=>onStep(step)} onEdit={onEdit}
@@ -510,6 +577,18 @@ export function TeamWorkspace({team, agents, focus, onFocus, onChange, onEdit}: 
                 {team.members.map(m => <option value={m.agentId} disabled={!roster.has(m.agentId)} key={m.agentId}>{memberLabel(roster,m)}</option>)}
               </NativeSelect>
             </label> : picker}
+            <label className={labelStyle}>单一真相源文档（SSOT，选填）
+              <Textarea rows={3} className="max-h-40 min-h-20 font-mono text-xs font-normal leading-relaxed"
+                aria-label="单一真相源文档"
+                value={(team.ssotPaths ?? []).join("\n")}
+                placeholder={"每行一个仓库相对路径，例如：\ndocs/GDD.md\ndocs/TECH-SPEC.md\ndocs/ASSET-MANIFEST.md"}
+                onChange={e => {
+                  const paths = e.target.value.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+                  const { ssotPaths: _old, ...rest } = team;
+                  onChange(paths.length ? { ...rest, ssotPaths: paths } : rest, focus, "ssotPaths");
+                }}/>
+              <span className="text-xs font-normal text-muted-foreground">发起工作时会自动要求团队维护这些权威文档，并把临时产物放入 .paperclip-tmp/。</span>
+            </label>
             {settings}
         </> : panel === "add" ? picker :
           view === "flow" ? <StepDetails {...graph} index={step} groups={groups} onStep={onStep} onMember={onMember}

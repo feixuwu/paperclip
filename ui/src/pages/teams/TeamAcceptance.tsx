@@ -1,7 +1,7 @@
 import { Fragment, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowRight, Check, Download, FileText, Flag, Gamepad2, Lightbulb, Play, RotateCcw } from "lucide-react";
-import type { Project, TeamPhaseDecision, TeamPhaseReview, TeamPhaseRound } from "@paperclipai/shared";
+import type { Project, TeamPhaseDecision, TeamPhaseDefinition, TeamPhaseReview, TeamPhaseRound } from "@paperclipai/shared";
 import { authApi } from "@/api/auth";
 import { describeError } from "@/api/errors";
 import { projectTeamsApi, teamReviewsKey } from "@/api/projectTeams";
@@ -14,11 +14,18 @@ import { queryKeys } from "@/lib/queryKeys";
 import { Link, useNavigate, useSearchParams } from "@/lib/router";
 import { cn, projectUrl } from "@/lib/utils";
 
-export function HumanStages({active}:{active:number}) {
-  return <ol aria-label="需要你参与的环节" className="flex min-w-0 items-center gap-2 sm:gap-3">
-    {[
-      {label:"提出创意",Icon:Lightbulb},{label:"原型验收",Icon:Gamepad2},{label:"发布前验收",Icon:Flag},
-    ].map(({label,Icon},i)=><Fragment key={label}>
+export function HumanStages({active, phases}:{active:number; phases?: TeamPhaseDefinition[]}) {
+  const items = phases && phases.length >= 2
+    ? [
+        {label:"提出创意",Icon:Lightbulb},
+        ...phases.map(p => ({
+          label: p.isFinal ? "发布前验收" : p.phase === "prototype" ? "原型验收" : `${p.label}验收`,
+          Icon: p.phase === "prototype" ? Gamepad2 : Flag,
+        })),
+      ]
+    : [{label:"提出创意",Icon:Lightbulb},{label:"原型验收",Icon:Gamepad2},{label:"发布前验收",Icon:Flag}];
+  return <ol aria-label="需要你参与的环节" className="flex min-w-0 flex-wrap items-center gap-2 sm:gap-3">
+    {items.map(({label,Icon},i)=><Fragment key={`${i}-${label}`}>
       {i>0 && <li aria-hidden className={cn("min-w-1 flex-1 border-t",active>=i && "border-(--status-task-icon-done)")}/>}
       <li aria-current={active===i ? "step":undefined} className={cn(
         "flex items-center gap-1.5 text-xs font-medium sm:gap-2 sm:text-sm",
@@ -33,8 +40,12 @@ export function HumanStages({active}:{active:number}) {
   </ol>;
 }
 
+function phaseName(round: Pick<TeamPhaseRound, "phase" | "phaseLabel">) {
+  return round.phaseLabel ?? (round.phase === "prototype" ? "原型" : round.phase === "production" ? "正式产品" : "阶段");
+}
+
 function stageLabel(round: TeamPhaseRound) {
-  return (round.phase==="prototype" ? "原型" : "正式产品") + " · 第 " + round.number + " 轮"
+  return phaseName(round) + " · 第 " + round.number + " 轮"
     + (round.startStep ? `（第 ${round.startStep + 1} 步起）` : "");
 }
 
@@ -43,20 +54,26 @@ function ReviewActions({review,project,close}:{
 }) {
   const {round} = review;
   const prototype = round.phase==="prototype";
+  const finalPhase = round.phase==="production";
+  const currentLabel = review.phaseLabel ?? phaseName(round);
+  const currentPhaseIndex = review.phaseIndex ?? round.phaseIndex ?? (prototype ? 0 : (review.phases?.length ?? 2) - 1);
+  const nextPhase = review.phases?.[currentPhaseIndex + 1];
   const restartOptions = (review.phaseSteps ?? []).filter(step=>step.index > 0 && !step.parallel);
   const [feedback,setFeedback] = useState(round.feedback ?? "");
   const [returnScope,setReturnScope] = useState<"full"|"directed">("full");
   const [restartFromStep,setRestartFromStep] = useState<number>(restartOptions[0]?.index ?? 0);
+  const [useLatestTeamRevision,setUseLatestTeamRevision] = useState(false);
   const [snapshot,setSnapshot] = useState(review.evidence);
   const client = useQueryClient();
   const navigate = useNavigate();
   const {pushToast} = useToastActions();
-  const directedStep = returnScope === "directed" && restartOptions.some(s=>s.index === restartFromStep)
+  const directedStep = !useLatestTeamRevision && returnScope === "directed" && restartOptions.some(s=>s.index === restartFromStep)
     ? restartFromStep : undefined;
   const decision = useMutation({
     mutationFn:(value:TeamPhaseDecision["decision"])=>projectTeamsApi.decide(project.companyId,project.id,review.id,{
       roundId:round.id,evidence:snapshot,feedback:feedback.trim(),decision:value,
       ...(value === "return" && directedStep ? {restartFromStep:directedStep} : {}),
+      ...(useLatestTeamRevision && !(value === "approve" && finalPhase) ? {useLatestTeamRevision:true} : {}),
     }),
     onSuccess:async (result,choice)=>{
       close();
@@ -65,9 +82,12 @@ function ReviewActions({review,project,close}:{
         client.invalidateQueries({queryKey:queryKeys.issues.list(project.companyId)}),
       ]);
       const task = result.tasks[0];
-      const title = !task ? "发布前验收已通过，尚未对外发布" : choice === "approve" ? "正式制作已开始" :
-        directedStep ? `已启动定向迭代（从第 ${directedStep + 1} 步起步）` :
-        prototype ? "已按你的意见重新启动原型设计" : "已退回正式制作，原型验收仍然有效";
+      const title = !task ? "发布前验收已通过，尚未对外发布"
+        : choice === "approve" ? (nextPhase && !nextPhase.isFinal ? `「${nextPhase.label}」阶段已开始` : "正式制作已开始")
+        : directedStep ? `已启动定向迭代（从第 ${directedStep + 1} 步起步）`
+        : prototype ? "已按你的意见重新启动原型设计"
+        : finalPhase ? "已退回正式制作，前置验收仍然有效"
+        : `已按你的意见重做「${currentLabel}」`;
       pushToast({title,body:result.warnings.join(" ") || review.title,tone:result.warnings.length?"error":"success"});
       if (task) navigate(`${projectUrl(project)}/issues?view=flow&review=${review.id}&task=${task.id}&follow=1`);
     },
@@ -76,19 +96,39 @@ function ReviewActions({review,project,close}:{
   const busy = decision.isPending;
   const stale = snapshot !== review.evidence;
   const selectedStep = restartOptions.find(s=>s.index === restartFromStep);
+  const nextLabel = nextPhase ? (nextPhase.isFinal ? "正式制作" : `「${nextPhase.label}」`) : "正式制作";
+  const dialogTitle = prototype
+    ? "你对这个原型满意吗？"
+    : finalPhase ? "这个版本达到发布要求了吗？" : `「${currentLabel}」达到预期了吗？`;
   return <Dialog open onOpenChange={open=>{if(!busy&&!open)close();}}>
     <DialogContent className="flex max-h-(--sz-calc-18) flex-col sm:max-w-xl" aria-describedby={undefined}
       onInteractOutside={e=>e.preventDefault()}>
-      <DialogHeader><DialogTitle>{prototype ? "你对这个原型满意吗？" : "这个版本达到发布要求了吗？"}</DialogTitle></DialogHeader>
+      <DialogHeader><DialogTitle>{dialogTitle}</DialogTitle></DialogHeader>
       <div className="flex min-h-0 flex-col gap-4 overflow-y-auto px-1 text-sm">
         <p className="leading-relaxed wrap-anywhere">{review.title} · {stageLabel(round)}</p>
         <Deliverables review={review}/>
         <label className="grid gap-2 font-medium">你的意见（退回时必填）
           <Textarea aria-label="验收意见" autoFocus className="min-h-28 font-normal leading-relaxed"
             value={feedback} disabled={busy} maxLength={6000} onChange={e=>setFeedback(e.target.value)}
-            placeholder={prototype ? "哪一刻让你不想再玩？你希望下一版保留什么、推翻什么？" : "哪里还没达到发布要求？请写下需要修改的地方和你期望的结果。"}/>
+            placeholder={prototype ? "哪一刻让你不想再玩？你希望下一版保留什么、推翻什么？" : "哪里还没达到预期？请写下需要修改的地方和你期望的结果。"}/>
         </label>
-        {restartOptions.length > 0 && <div className="grid gap-2">
+        {review.canUpgradeTeamRevision && review.latestTeamRevision && (
+          <label className="flex items-start gap-2 rounded-lg border bg-muted/40 p-2.5 text-xs leading-relaxed">
+            <input type="checkbox" className="mt-0.5" checked={useLatestTeamRevision} disabled={busy}
+              aria-label="升级到团队最新流程"
+              onChange={e => {
+                setUseLatestTeamRevision(e.target.checked);
+                if (e.target.checked) setReturnScope("full");
+              }}/>
+            <span>
+              <strong className="font-medium text-foreground">
+                下一轮升级到团队最新流程（第 {review.teamRevision} 版 → 第 {review.latestTeamRevision} 版）
+              </strong>
+              <span className="block text-muted-foreground">勾选后，下一轮/下一阶段将按最新保存的团队分工与步骤创建任务（升级时默认从目标阶段第 1 步开始）。</span>
+            </span>
+          </label>
+        )}
+        {restartOptions.length > 0 && !useLatestTeamRevision && <div className="grid gap-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="font-medium">退回范围</span>
             <div role="group" aria-label="退回范围" className="flex flex-wrap gap-1">
@@ -116,14 +156,16 @@ function ReviewActions({review,project,close}:{
           </label>}
         </div>}
         <div className="flex flex-col gap-2 rounded-lg bg-muted/60 p-3 leading-relaxed">
-          <p><RotateCcw className="mr-1.5 inline size-4"/>{returnScope==="directed" && selectedStep
+          <p><RotateCcw className="mr-1.5 inline size-4"/>{!useLatestTeamRevision && returnScope==="directed" && selectedStep
             ? `定向迭代会保留前 ${selectedStep.index} 步的既有结论，直接从第 ${selectedStep.index + 1} 步「${selectedStep.title}」起步修订，完成后再请你验收。`
             : prototype
             ? "退回后，团队会带着创意和你的意见，从方案开始重做原型，完成后再请你验收。"
-            : "退回后，只重做正式制作和测试。之前通过的原型会保留。"}</p>
-          <p><ArrowRight className="mr-1.5 inline size-4"/>{prototype
-            ? "通过后，团队才会开始正式制作。发布前还需你亲自验收。"
-            : "通过后会记为可以发布。系统不会自动上传或对外发布。"}</p>
+            : finalPhase
+            ? "退回后，只重做正式制作和测试。之前通过的阶段会保留。"
+            : `退回后，只重做「${currentLabel}」阶段。之前已通过的阶段会保留。`}</p>
+          <p><ArrowRight className="mr-1.5 inline size-4"/>{finalPhase
+            ? "通过后会记为可以发布。系统不会自动上传或对外发布。"
+            : `通过后，团队才会进入${nextLabel}。后续节点仍需你亲自验收。`}</p>
         </div>
         {decision.error && <p role="alert" className="text-destructive">{describeError(decision.error).body}</p>}
         {stale && <div role="alert" className="space-y-2">
@@ -135,10 +177,11 @@ function ReviewActions({review,project,close}:{
         <Button variant="ghost" disabled={busy} onClick={close}>取消</Button>
         <div className="flex flex-wrap items-center gap-2">
           <Button variant="outline" disabled={stale||busy||!feedback.trim()} onClick={()=>decision.mutate("return")}>
-            {returnScope==="directed" ? "退回定向迭代" : prototype ? "退回重做原型" : "退回正式制作"}
+            {!useLatestTeamRevision && returnScope==="directed" ? "退回定向迭代"
+              : prototype ? "退回重做原型" : finalPhase ? "退回正式制作" : `退回「${currentLabel}」`}
           </Button>
           <Button disabled={stale||busy} onClick={()=>decision.mutate("approve")}>
-            {prototype?"通过，开始正式制作":"通过发布前验收"}
+            {finalPhase ? "通过发布前验收" : `通过，开始${nextLabel}`}
           </Button>
         </div>
       </footer>
@@ -182,16 +225,20 @@ export function TeamAcceptance({project}:{project:Project}) {
     <button className="ml-2 underline" onClick={()=>void (owner?reviews.refetch():session.refetch())}>重试</button></p> : null;
   const {round,history,ready} = review;
   const prototype = round.phase==="prototype";
+  const finalPhase = round.phase==="production";
+  const currentLabel = review.phaseLabel ?? phaseName(round);
+  const currentPhaseIndex = review.phaseIndex ?? round.phaseIndex ?? (prototype ? 0 : (review.phases?.length ?? 2) - 1);
+  const totalPhases = review.phases?.length ?? 2;
   const accepted = round.decision==="approve";
   const last = history.at(-1);
   const taskPath = (r: TeamPhaseRound) =>
     `${projectUrl(project)}/issues?view=flow&review=${review.id}&task=${r.tasks.at(-1)!.id}`;
   const status = accepted ? "发布前验收已通过，尚未发布" : review.missing ? "有任务已移出项目，请核对后再验收" : ready
-    ? prototype ? "原型已交付，等你验收" : "正式产品已交付，等你做发布前验收"
-    : `${prototype?"原型制作中":"正式制作中"} · 已完成 ${review.completed} / ${round.tasks.length} 步`;
+    ? prototype ? "原型已交付，等你验收" : finalPhase ? "正式产品已交付，等你做发布前验收" : `「${currentLabel}」已交付，等你验收`
+    : `${prototype?"原型制作中":finalPhase?"正式制作中":`「${currentLabel}」进行中`} · 已完成 ${review.completed} / ${round.tasks.length} 步`;
   return <section aria-label="人工验收" className="flex flex-col gap-3 rounded-xl border bg-card p-4">
     <div className="flex flex-wrap items-center justify-between gap-3">
-      <div className="w-full max-w-lg"><HumanStages active={accepted?3:prototype?1:2}/></div>
+      <div className="w-full max-w-2xl"><HumanStages active={accepted ? totalPhases + 1 : currentPhaseIndex + 1} phases={review.phases}/></div>
       {list.length>1 && <NativeSelect className="w-auto max-w-full text-base md:text-sm" value={review.id} aria-label="切换创意"
         onChange={e=>{const next = new URLSearchParams(params);next.set("review",e.target.value);setParams(next,{preventScrollReset:true});}}>
         {list.map(item=><option value={item.id} key={item.id}>{item.title}{item.ready?" · 等你验收":""}</option>)}
@@ -200,18 +247,21 @@ export function TeamAcceptance({project}:{project:Project}) {
     <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-3">
       <div className="min-w-0 space-y-1">
         <h3 className="text-base font-semibold">{status}</h3>
-        <p className="text-xs text-muted-foreground wrap-anywhere">{review.title} · {stageLabel(round)}</p>
+        <p className="text-xs text-muted-foreground wrap-anywhere">
+          {review.title} · {stageLabel(round)}
+          {review.canUpgradeTeamRevision && review.latestTeamRevision ? ` · 团队有新版本（第 ${review.latestTeamRevision} 版）` : ""}
+        </p>
       </div>
       <div className="flex flex-wrap items-center gap-2">
         {(ready || accepted) && <Deliverables review={review}/>}
         <Button size="sm" variant="ghost" asChild><Link to={taskPath(round)}><FileText/>查看交付步骤</Link></Button>
         {ready && <Button size="sm" disabled={!!project.archivedAt||!!project.pausedAt} onClick={()=>setExamining(round.id)}>
-          {prototype?"验收原型":"发布前验收"}
+          {prototype?"验收原型":finalPhase?"发布前验收":`验收「${currentLabel}」`}
         </Button>}
       </div>
     </div>
     {last?.feedback && !accepted && <p className="line-clamp-2 text-sm leading-relaxed wrap-anywhere">
-      {last.decision==="return"?"上次退回意见":"原型验收意见"} · {last.feedback}
+      {last.decision==="return"?"上次退回意见":`${phaseName(last)}验收意见`} · {last.feedback}
     </p>}
     <details className="text-sm">
       <summary className="w-fit cursor-pointer text-muted-foreground">创意与验收记录{history.length>0 && `（${history.length+(accepted?1:0)}）`}</summary>

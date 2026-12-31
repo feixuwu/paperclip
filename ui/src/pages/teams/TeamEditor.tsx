@@ -79,8 +79,14 @@ export function TeamEditor({ companyId, agents, current, initial, startAt, onClo
     if (!team.name.trim() || !team.members.length) {
       select({...focus,view:"org",panel:"settings"});
       setInvalid(!team.name.trim() ? "请在团队设置里填写名称。" : "请先选择一位成员作为负责人。");
+    } else if (issue.path[0] === "ssotPaths") {
+      select({...focus,panel:"settings"});
+      setInvalid(issue.message);
     } else if (issue.path[2] === "endsPrototype") {
       select({...focus,view:"flow",step:index,panel:"settings"});
+      setInvalid(issue.message);
+    } else if (issue.path[2] === "gateLabel") {
+      select({...focus,view:"flow",step:index,panel:undefined});
       setInvalid(issue.message);
     } else if (issue.path[0] === "steps") {
       const branch = issue.path[2] === "returnRule";

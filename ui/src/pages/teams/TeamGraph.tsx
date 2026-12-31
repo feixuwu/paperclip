@@ -1,6 +1,6 @@
 import { Fragment, useLayoutEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
 import { ArrowDown, CornerDownRight, Crown, Flag, Gamepad2, GitFork, GripVertical, Lightbulb, Maximize, Minimize, Minus, Plus, Undo2 } from "lucide-react";
-import { prototypeEnd, type Agent, type ProjectTeamDraft } from "@paperclipai/shared";
+import { hasTeamPhases, prototypeEnd, teamPhases, type Agent, type ProjectTeamDraft } from "@paperclipai/shared";
 import { AgentAvatar } from "@/components/AgentAvatar";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -116,13 +116,36 @@ export function StepGraph({ team, roster, groups, selected, onSelect, onMove, on
   const [over, setOver] = useState<{index:number; placement:Placement}>();
   const stage = groups.findIndex(group => group.includes(selected));
   const boundary = prototypeEnd(team);
-  const phased = boundary>=0;
-  function human(kind:HumanGate) {
+  const phases = teamPhases(team);
+  const phased = hasTeamPhases(team);
+  const phaseByEnd = new Map(phases.filter(p => !p.isFinal).map(p => [p.end, p]));
+  const lastPhase = phases.at(-1);
+  function human(kind:HumanGate, milestoneEnd?: number) {
+    if (milestoneEnd !== undefined) {
+      const p = phaseByEnd.get(milestoneEnd)!;
+      const isProto = p.phase === "prototype";
+      const Icon = isProto ? Gamepad2 : Flag;
+      const nodeKey: HumanGate = isProto ? "prototype" : `milestone-${milestoneEnd}`;
+      const label = isProto ? "原型验收" : `${p.label}验收`;
+      const title = isProto ? "由你验收原型" : `由你验收「${p.label}」`;
+      const nextPhase = phases[p.index + 1];
+      const hint = isProto
+        ? `通过才进入${nextPhase?.label ?? "正式产品"} · 退回从第 ${p.start + 1} 步重做`
+        : `通过后进入${nextPhase?.label ?? "下一阶段"} · 退回从第 ${p.start + 1} 步重做`;
+      return <button type="button" className="team-node team-human flex items-center justify-center gap-3 rounded-xl border bg-card px-3 py-2 text-left shadow-xs"
+        data-team-node={nodeKey} aria-label={label} aria-pressed={gate===nodeKey} onClick={()=>onGate(nodeKey)}>
+        <Icon className="size-5 shrink-0 text-(--flow-selection)"/>
+        <span className="flex min-w-0 flex-col gap-1">
+          <span className="text-sm font-semibold">{title}</span>
+          <span className="text-xs text-muted-foreground">{hint}</span>
+        </span>
+      </button>;
+    }
     const {Icon,label,title,hint} = {
-      idea:{Icon:Lightbulb,label:"提出创意",title:"由你提出创意",hint:"你提交创意后，团队开始做原型"},
+      idea:{Icon:Lightbulb,label:"提出创意",title:"由你提出创意",hint:`你提交创意后，团队开始${phases[0]?.label ?? "原型"}阶段`},
       prototype:{Icon:Gamepad2,label:"原型验收",title:"由你验收原型",hint:"通过才做正式产品 · 退回从第 1 步重做"},
-      release:{Icon:Flag,label:"发布前验收",title:"由你做发布前验收",hint:`通过后可以发布 · 退回从第 ${boundary+2} 步重做`},
-    }[kind];
+      release:{Icon:Flag,label:"发布前验收",title:"由你做发布前验收",hint:`通过后可以发布 · 退回从第 ${(lastPhase?.start ?? boundary + 1) + 1} 步重做`},
+    }[kind as "idea"|"prototype"|"release"];
     return <button type="button" className="team-node team-human flex items-center justify-center gap-3 rounded-xl border bg-card px-3 py-2 text-left shadow-xs"
       data-team-node={kind} aria-label={label} aria-pressed={gate===kind} onClick={()=>onGate(kind)}>
       <Icon className="size-5 shrink-0 text-(--flow-selection)"/>
@@ -139,8 +162,16 @@ export function StepGraph({ team, roster, groups, selected, onSelect, onMove, on
       aria-label={`第 ${g + 1} 组${group.length > 1 ? "，同时进行" : ""}`}>
       {group.map(i => {
         const step = team.steps[i], agent = roster.get(step.agentId), rule = step.returnRule;
+        const altTargets = rule?.alternateTargets ?? [];
+        const altIds = new Set<string>();
+        const altWarning = altTargets.some(alt => {
+          if (!roles.has(alt.agentId) || alt.agentId === step.agentId || alt.agentId === rule?.agentId) return true;
+          if (!alt.condition.trim() || !alt.action.trim() || altIds.has(alt.agentId)) return true;
+          altIds.add(alt.agentId);
+          return false;
+        });
         const warning = !step.title.trim() || !step.instruction.trim() || !agent ||
-          Boolean(rule && (!roles.has(rule.agentId) || rule.agentId === step.agentId));
+          Boolean(rule && (!roles.has(rule.agentId) || rule.agentId === step.agentId || altWarning));
         return <div key={i} className={cn("team-step relative flex flex-col", group.length > 1 && "team-step-peer")}>
           {(phased || g > 0) && <span aria-hidden className="team-wire team-wire-in" data-lit={stage === g || stage === g - 1}><i/></span>}
           <button type="button" data-team-node={i} data-warning={warning} aria-pressed={i === selected}
@@ -184,19 +215,26 @@ export function StepGraph({ team, roster, groups, selected, onSelect, onMove, on
               <span className="flex max-w-full items-center gap-1 font-medium">
                 <Undo2 className="size-3.5 shrink-0"/><span className="truncate">{rule.condition || "退回条件"}</span>
               </span>
-              <span className="max-w-full font-medium wrap-anywhere">退给{roles.get(rule.agentId) || "待选成员"} · 最多 {rule.maxReturns} 次</span>
+              <span className="max-w-full font-medium wrap-anywhere">
+                退给{roles.get(rule.agentId) || "待选成员"}
+                {rule.alternateTargets?.length ? ` 等 ${rule.alternateTargets.length + 1} 路` : ""}
+                {" · 最多 "}{rule.maxReturns} 次
+              </span>
               <span className="max-w-full text-muted-foreground wrap-anywhere">交回{roles.get(step.agentId) || "本步"}复核</span>
             </span>
             <span className="team-pass-path flex max-w-full items-center gap-1 rounded-full border bg-card px-2 py-1 font-medium">
               <ArrowDown className="size-3.5 shrink-0"/>
-              <span className="truncate">{rule.pass || "通过"} · {phased && (group.includes(boundary) || g === groups.length-1) ? "等你验收" : g < groups.length-1 ? "继续" : "完成"}</span>
+              <span className="truncate">{rule.pass || "通过"} · {phased && (group.some(idx => phaseByEnd.has(idx)) || g === groups.length-1) ? "等你验收" : g < groups.length-1 ? "继续" : "完成"}</span>
             </span>
           </button>}
           {(phased || g < groups.length - 1) && <span aria-hidden className="team-wire team-wire-out" data-lit={stage === g || stage === g + 1}/>}
         </div>;
       })}
     </div>
-      {group.includes(boundary) && human("prototype")}
+      {(() => {
+        const end = group.find(idx => phaseByEnd.has(idx));
+        return end !== undefined ? human(end === boundary ? "prototype" : `milestone-${end}`, end) : null;
+      })()}
     </Fragment>)}
     {phased && human("release")}
   </div>;

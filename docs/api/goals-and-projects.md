@@ -78,22 +78,32 @@ the server adds a kickoff task as a prerequisite of the first group.
 
 A step may include one `returnRule` with a `condition` (when to return),
 `pass` (when to proceed), `agentId` (a different team member who submits
-and handles returns), `action` (response instructions) and `maxReturns`
-(an integer from 1 through 10). The step's own `agentId` is its reviewer.
+and handles returns), `action` (response instructions), `maxReturns`
+(an integer from 1 through 10), and optional `alternateTargets` (up to 5
+additional `{ condition, agentId, action }` routes for multi-target triage).
+The step's own `agentId` is its reviewer.
 The task retains the launch-time rule in `executionState.teamReview`.
 The submitter enters `in_review` and the reviewer records a decision with
 a comment via the ordinary task update endpoint. Approval completes the
-step. Requesting changes transfers it to the submitter. Resubmitting a fix
-or a disagreement returns the same task to the reviewer. A further rejection
+step. Requesting changes transfers it to the default submitter, or to one of
+the pre-authorized `alternateTargets` when the reviewer specifies that target's
+`assigneeAgentId` in the same PATCH request. Resubmitting a fix or a
+disagreement returns the same task to the reviewer. A further rejection
 after `maxReturns` automatic returns escalates to the responsible human.
 The native review policy counts this last decision, so its `maxReviewRounds`
 is one greater than `maxReturns`.
 
-#### Human review of prototypes and finished products
+Teams may also set `ssotPaths` (up to 12 repository-relative file paths such as
+`docs/GDD.md`) so launched briefs instruct agents to maintain those canonical
+files in place and keep scratch artifacts under `.paperclip-tmp/`.
 
-Set `endsPrototype: true` once on the final step of a complete group, with at
-least one group remaining for production. Both modes create tasks only for
-the current phase. The initiator supplies the idea as the launch brief.
+#### Human review of milestones, prototypes and finished products
+
+Set `endsPrototype: true` (prototype gate) and/or `gateLabel` (custom milestone
+gates such as `概念立项`, `垂直切片`, up to 8 total) on the final step of
+complete stage groups, with at least one group remaining after each gate. Both
+modes create tasks only for the current phase. The initiator supplies the idea
+as the launch brief.
 An existing completed launch can enter prototype review without new tasks
 by reusing its request ID and adding `existingPrototype` with the final
 `taskId` and an optional HTTP(S) `previewUrl`. This requires the same project,
@@ -104,11 +114,12 @@ When `ready` is true, send the current `round.id` as `roundId` and the returned
 only the current phase; optionally pass `restartFromStep` (a 0-based non-parallel
 step index within the current phase) for a directed iteration that keeps earlier
 steps' conclusions and starts directly from that step group. Use `approve` with
-feedback or an empty string to advance from prototype to production or to mark
-the finished product ready for release. The latter creates no tasks and never
-publishes the product. Every new round uses the team revision saved with the
-idea. Stale evidence, an already processed round or incomplete work returns 409.
-Read the latest delivery before retrying.
+feedback or an empty string to advance to the next milestone/production phase
+or to mark the finished product ready for release. The latter creates no tasks
+and never publishes the product. Every new round uses the team revision saved
+with the idea unless `useLatestTeamRevision: true` is passed to explicitly
+adopt the team's latest saved revision. Stale evidence, an already processed
+round or incomplete work returns 409. Read the latest delivery before retrying.
 
 ### List Projects
 

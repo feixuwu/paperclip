@@ -2,11 +2,11 @@ import { createHash, randomUUID } from "node:crypto";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import {
   activityLog, approvals, assets, documents, issueApprovals, issueAttachments, issueDocuments,
-  issues, issueThreadInteractions, projectTeamRuns, type Db,
+  issues, issueThreadInteractions, projectTeamRuns, projectTeams, type Db,
 } from "@paperclipai/db";
 import {
-  prototypeEnd, type ProjectTeam, type ProjectTeamDraft, type StartTeamWork,
-  type TeamPhase, type TeamPhaseReview, type TeamPhaseRound, type TeamPhaseStepSummary,
+  teamPhases, type ProjectTeam, type ProjectTeamDraft, type StartTeamWork,
+  type TeamPhaseDefinition, type TeamPhaseReview, type TeamPhaseRound, type TeamPhaseStepSummary,
 } from "@paperclipai/shared";
 import { conflict, notFound, unprocessable } from "../errors.js";
 
@@ -18,21 +18,37 @@ export function ownedRuns(scope: ReviewScope) {
     eq(projectTeamRuns.ownerUserId,scope.ownerUserId));
 }
 
-export function openRound(phase: TeamPhase, number: number, startStep?: number): TeamPhaseRound {
-  return {id:randomUUID(),phase,number,tasks:[],...(startStep && startStep > 0 ? {startStep} : {})};
+export function resolveRoundPhase(team: Pick<ProjectTeamDraft, "steps">, round: Pick<TeamPhaseRound, "phase" | "phaseIndex">): TeamPhaseDefinition {
+  const phases = teamPhases(team);
+  if (phases.length < 2) throw conflict("团队缺少完整的阶段验收安排。");
+  if (round.phaseIndex !== undefined) {
+    const exact = phases[round.phaseIndex];
+    if (!exact) throw conflict("团队当前版本不包含该阶段，请核对团队阶段配置后再试。");
+    return exact;
+  }
+  return round.phase === "prototype" ? phases[0]! : phases[phases.length - 1]!;
 }
 
-function phaseStepSlice(team: ProjectTeamDraft, phase: TeamPhase) {
-  const split = prototypeEnd(team)+1;
-  if (split <= 0 || split >= team.steps.length) throw conflict("团队缺少完整的原型与正式制作阶段。");
-  return phase === "prototype" ? team.steps.slice(0,split) : team.steps.slice(split);
+export function openRound(
+  phaseDef: Pick<TeamPhaseDefinition, "index" | "phase" | "label">,
+  number: number,
+  opts?: { startStep?: number; teamRevision?: number },
+): TeamPhaseRound {
+  return {
+    id: randomUUID(),
+    phase: phaseDef.phase,
+    phaseIndex: phaseDef.index,
+    phaseLabel: phaseDef.label,
+    number,
+    tasks: [],
+    ...(opts?.startStep && opts.startStep > 0 ? { startStep: opts.startStep } : {}),
+    ...(opts?.teamRevision ? { teamRevision: opts.teamRevision } : {}),
+  };
 }
 
-function summarizePhaseSteps(team: ProjectTeamDraft, phase: TeamPhase): TeamPhaseStepSummary[] {
-  const split = prototypeEnd(team)+1;
-  if (split <= 0 || split >= team.steps.length) return [];
+function summarizePhaseSteps(team: ProjectTeamDraft, phaseDef: TeamPhaseDefinition): TeamPhaseStepSummary[] {
   const roles = new Map(team.members.map(m => [m.agentId, m.role]));
-  const slice = phase === "prototype" ? team.steps.slice(0,split) : team.steps.slice(split);
+  const slice = team.steps.slice(phaseDef.start, phaseDef.end + 1);
   return slice.map((step, index) => ({
     index,
     title: step.title,
@@ -43,23 +59,25 @@ function summarizePhaseSteps(team: ProjectTeamDraft, phase: TeamPhase): TeamPhas
 
 export function phasePlan(team: ProjectTeamDraft, title: string, idea: string,
   round: TeamPhaseRound, history: TeamPhaseRound[]) {
-  const fullSteps = phaseStepSlice(team, round.phase);
+  const phaseDef = resolveRoundPhase(team, round);
+  const fullSteps = team.steps.slice(phaseDef.start, phaseDef.end + 1);
   const start = round.startStep ?? 0;
   if (start < 0 || start >= fullSteps.length || (start > 0 && fullSteps[start]!.parallel)) {
     throw unprocessable("请从本阶段某一组步骤的起点开始定向迭代。");
   }
-  const prototype = round.phase === "prototype";
   const steps = fullSteps.slice(start);
-  const stage = prototype ? "原型" : "正式制作";
+  const stage = phaseDef.phase === "production" ? "正式制作" : phaseDef.label;
   const last = history.at(-1);
-  const accepted = history.find(r => r.phase === "prototype" && r.decision === "approve");
+  const approvedHistory = history.filter(r => r.decision === "approve");
   const link = (r: TeamPhaseRound) => {
     const task = r.tasks.at(-1)!;
     const file = r.files?.find(f=>/\.html?$/i.test(f.name)) ?? r.files?.[0];
     return `交付任务 ${task.identifier ?? task.id}` + (file ? `（附件 ${file.id}，SHA-256 ${file.sha256}）` : "");
   };
+  const samePhase = (r: TeamPhaseRound) =>
+    r.phaseIndex !== undefined ? r.phaseIndex === phaseDef.index : r.phase === phaseDef.phase;
   const baseline = start > 0
-    ? [...history].reverse().find(r => r.phase === round.phase && (r.startStep ?? 0) === 0)
+    ? [...history].reverse().find(r => samePhase(r) && (r.startStep ?? 0) === 0)
     : undefined;
   const retainedContext = start > 0 && last?.decision === "return"
     ? [
@@ -71,17 +89,26 @@ export function phasePlan(team: ProjectTeamDraft, title: string, idea: string,
         "除非用户明确要求，不要推翻未涉及的前置方案。",
       ].filter(Boolean).join("")
     : null;
+  const phaseDirective =
+    phaseDef.phase === "prototype"
+      ? "只制作供本人体验的原型。保留最重要的可玩选择，交付后等发起人亲自验收，不要启动后续正式制作。"
+      : phaseDef.isFinal
+        ? "只制作基于已验收前置阶段的正式候选产品，交付后等发起人亲自验收。不要重启已完成的前置阶段，也不要对外发布。"
+        : `只制作「${phaseDef.label}」里程碑阶段的可验收交付物，完成后等发起人亲自验收，不要提前进入下一里程碑或对外发布。`;
+  const approvedNotes = approvedHistory.map(r => {
+    const label = r.phaseLabel ?? (r.phase === "prototype" ? "原型" : "前置阶段");
+    return `已验收的${label}见 ${link(r)}。用户意见：${r.feedback || "通过，保留已验收的核心成果。"}`;
+  });
   const brief = [
     "## 用户创意",idea,
     `## ${stage}第 ${round.number} 轮`,
-    prototype ? "只制作供本人体验的原型。保留最重要的可玩选择，交付后等发起人亲自验收，不要启动正式制作。"
-      : "只制作基于已验收原型的正式候选产品，交付后等发起人亲自验收。不要重启原型设计，也不要对外发布。",
-    accepted && `已验收的原型见 ${link(accepted)}。用户意见：${accepted.feedback || "通过，保留已验收的核心体验。"}`,
+    phaseDirective,
+    ...approvedNotes,
     last?.decision === "return" && `用户退回了上一轮 ${link(last)}。本轮必须针对以下意见重做：\n${last.feedback}`,
     retainedContext,
     "新文件请单独存放，保留以往各版和验收依据。最后一步请在本任务附上可以检查的交付文件、版本说明和体验方法。不要替用户验收，也不要重复创建验收任务。团队内部的返修、复测按已有授权自行处理，仍需遵守必要的审批与预算限制。",
   ].filter(Boolean).join("\n\n");
-  return {steps,brief,title:`${title} · ${stage}第 ${round.number} 轮`};
+  return {steps,brief,phase:phaseDef,title:`${title} · ${stage}第 ${round.number} 轮`};
 }
 
 // Bringing an existing delivery into review creates no executor and never
@@ -105,7 +132,7 @@ export async function adoptPrototype(db: Db, scope: ReviewScope, input: StartTea
 }
 
 const reviewColumns = {
-  id:projectTeamRuns.id,title:projectTeamRuns.title,idea:projectTeamRuns.idea,
+  id:projectTeamRuns.id,teamId:projectTeamRuns.teamId,title:projectTeamRuns.title,idea:projectTeamRuns.idea,
   teamRevision:projectTeamRuns.teamRevision,team:projectTeamRuns.team,rounds:projectTeamRuns.rounds,
 };
 type ReviewData = Pick<StoredTeamRun,keyof typeof reviewColumns>;
@@ -121,7 +148,13 @@ export async function listTeamReviews(db: Db, scope: ReviewScope) {
 export async function inspectReviews(db: Db, scope: ReviewScope, runs: ReviewData[], lock = false): Promise<TeamPhaseReview[]> {
   if (!runs.length) return [];
   const ids = runs.flatMap(run=>run.rounds.at(-1)!.tasks.map(t=>t.id));
+  const teamIds = Array.from(new Set(runs.map(run=>run.teamId)));
   const companyId = scope.companyId;
+  const liveTeams = teamIds.length
+    ? await db.select({ id: projectTeams.id, revision: projectTeams.revision, steps: projectTeams.steps })
+      .from(projectTeams).where(and(eq(projectTeams.companyId, companyId), inArray(projectTeams.id, teamIds)))
+    : [];
+  const liveTeamById = new Map(liveTeams.map(t => [t.id, t]));
   const taskQuery = db.select({
     id:issues.id,status:issues.status,version:issues.statusVersion,updated:issues.updatedAt,
     state:issues.executionState,live:issues.executionRunId,
@@ -154,6 +187,14 @@ export async function inspectReviews(db: Db, scope: ReviewScope, runs: ReviewDat
   const revisions = groupOutputs(docs);
   return runs.map(run=>{
     const round = run.rounds.at(-1)!;
+    const phases = teamPhases(run.team);
+    const phaseDef = phases.length >= 2 ? resolveRoundPhase(run.team, round) : undefined;
+    const liveTeam = liveTeamById.get(run.teamId);
+    const livePhases = liveTeam ? teamPhases(liveTeam) : [];
+    const latestTeamRevision = !round.decision && liveTeam && liveTeam.revision > run.teamRevision ? liveTeam.revision : undefined;
+    const canUpgradeTeamRevision = Boolean(
+      latestTeamRevision && livePhases.length >= 2 && (!phaseDef || livePhases[phaseDef.index]),
+    );
     const delivery = deliveryIds(round);
     const batch = round.tasks.map(t=>byId.get(t.id));
     const missing = batch.some(t=>!t);
@@ -163,7 +204,9 @@ export async function inspectReviews(db: Db, scope: ReviewScope, runs: ReviewDat
     const evidence = createHash("sha256").update(JSON.stringify([round.id,batch,attachments,delivery.map(id=>revisions.get(id))])).digest("hex");
     return {
       id:run.id,title:run.title,idea:run.idea,teamRevision:run.teamRevision,
-      round,history:run.rounds.slice(0,-1),phaseSteps:summarizePhaseSteps(run.team,round.phase),
+      ...(latestTeamRevision ? {latestTeamRevision,canUpgradeTeamRevision} : {}),
+      round,history:run.rounds.slice(0,-1),
+      ...(phaseDef ? {phaseIndex:phaseDef.index,phaseLabel:phaseDef.label,phases,phaseSteps:summarizePhaseSteps(run.team,phaseDef)} : {}),
       files:round.files ?? attachments,
       completed,missing,ready:!round.decision && !missing && completed===round.tasks.length,evidence,
     };

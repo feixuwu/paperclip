@@ -1,14 +1,25 @@
 import { z } from "zod";
 
-// One bounded review loop per step. The recipient is a team member, not a
-// position in the array, so moving steps never retargets a return.
+// One bounded review loop per step. Recipients are team members, not array
+// positions, so moving steps never retargets a return.
 export const MAX_TEAM_RETURNS = 10;
+export const MAX_TEAM_MILESTONES = 8;
+export const MAX_TEAM_SSOT_PATHS = 12;
+
+export const teamReturnAlternateTargetSchema = z.object({
+  condition: z.string().trim().min(1).max(100),
+  agentId: z.string().guid(),
+  action: z.string().trim().min(1).max(800),
+}).strict();
+export type TeamReturnAlternateTarget = z.infer<typeof teamReturnAlternateTargetSchema>;
+
 export const teamReturnRuleSchema = z.object({
   condition: z.string().trim().min(1).max(100),
   pass: z.string().trim().min(1).max(60),
   agentId: z.string().guid(),
   action: z.string().trim().min(1).max(800),
   maxReturns: z.number().int().min(1).max(MAX_TEAM_RETURNS),
+  alternateTargets: z.array(teamReturnAlternateTargetSchema).max(5).optional(),
 }).strict();
 export type TeamReturnRule = z.infer<typeof teamReturnRuleSchema>;
 
@@ -18,6 +29,16 @@ export const teamReviewSchema = teamReturnRuleSchema.extend({
   stageId: z.string().guid(),
 });
 export type TeamReview = z.infer<typeof teamReviewSchema>;
+
+function isSafeRelativePath(value: string) {
+  if (/^([a-zA-Z]:|[\\/])/.test(value)) return false;
+  return !value.split(/[\\/]/).some(part => part === "..");
+}
+
+const ssotPath = z.string().trim().min(1).max(160).refine(
+  isSafeRelativePath,
+  { message: "请填写仓库内的相对路径，不能使用绝对路径或 ..。" },
+);
 
 // A reporting line belongs to the team. An agent can work with different
 // leads on different projects without changing its company-wide manager.
@@ -35,6 +56,8 @@ const step = z.object({
   returnRule: teamReturnRuleSchema.optional(),
   // End of the last prototype group. The final product gate is always last.
   endsPrototype: z.literal(true).optional(),
+  // Optional milestone acceptance gate after this stage group (e.g. 概念立项, 垂直切片).
+  gateLabel: z.string().trim().min(1).max(40).optional(),
 }).strict();
 
 export const projectTeamSchema = z.object({
@@ -43,6 +66,7 @@ export const projectTeamSchema = z.object({
   leadAgentId: z.string().guid(),
   members: z.array(member).min(1).max(50),
   steps: z.array(step).min(1).max(40),
+  ssotPaths: z.array(ssotPath).max(MAX_TEAM_SSOT_PATHS).optional(),
 }).strict().superRefine((data, ctx) => {
   const fail = (message: string) => ctx.addIssue({ code: "custom", message });
   const members = new Map(data.members.map(m => [m.agentId, m]));
@@ -69,13 +93,44 @@ export const projectTeamSchema = z.object({
     ctx.addIssue({code:"custom",path:["steps",boundary,"endsPrototype"],
       message:"请把原型验收放在两组完整的步骤之间，并为正式制作保留至少一步。"});
   }
+  const gatedIndexes = data.steps.flatMap((s, i) => (s.endsPrototype || s.gateLabel) ? [i] : []);
+  if (gatedIndexes.length > MAX_TEAM_MILESTONES) {
+    fail(`最多设置 ${MAX_TEAM_MILESTONES} 个阶段验收点。`);
+  }
+  for (const idx of gatedIndexes) {
+    const s = data.steps[idx]!;
+    if (s.gateLabel && (!data.steps[idx + 1] || data.steps[idx + 1]!.parallel)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["steps", idx, "gateLabel"],
+        message: "请把阶段验收点放在两组完整的步骤之间，并为下一阶段保留至少一步。",
+      });
+    }
+  }
+  if (data.ssotPaths && new Set(data.ssotPaths).size !== data.ssotPaths.length) {
+    ctx.addIssue({ code: "custom", path: ["ssotPaths"], message: "单一真相源路径不能重复。" });
+  }
   if (data.steps.some(s => !members.has(s.agentId))) fail("请为每一步选择团队内的执行人。");
   data.steps.forEach((s, i) => {
     const rule = s.returnRule;
     if (!rule) return;
-    const invalid = (message: string) => ctx.addIssue({ code:"custom", path:["steps",i,"returnRule"], message });
+    const invalid = (message: string, subpath: (string | number)[] = []) =>
+      ctx.addIssue({ code:"custom", path:["steps",i,"returnRule",...subpath], message });
     if (!members.has(rule.agentId) || rule.agentId === s.agentId) invalid("请选择团队里另一位成员来处理退回的问题。");
     if (rule.condition === rule.pass) invalid("继续和退回的条件不能相同。");
+    const seenTargets = new Set<string>([rule.agentId]);
+    rule.alternateTargets?.forEach((alt, altIdx) => {
+      if (!members.has(alt.agentId) || alt.agentId === s.agentId) {
+        invalid("请选择团队里另一位成员作为分流退回对象。", ["alternateTargets", altIdx, "agentId"]);
+      } else if (seenTargets.has(alt.agentId)) {
+        invalid("退回分流对象不能与默认对象或其他分流重复。", ["alternateTargets", altIdx, "agentId"]);
+      } else {
+        seenTargets.add(alt.agentId);
+      }
+      if (alt.condition === rule.pass) {
+        invalid("继续和退回的条件不能相同。", ["alternateTargets", altIdx, "condition"]);
+      }
+    });
   });
 });
 
@@ -83,6 +138,57 @@ export type ProjectTeamDraft = z.infer<typeof projectTeamSchema>;
 export function prototypeEnd(team: Pick<ProjectTeamDraft, "steps">) {
   return team.steps.findIndex(s => s.endsPrototype);
 }
+
+export type TeamPhase = "prototype" | "milestone" | "production";
+export interface TeamPhaseDefinition {
+  index: number;
+  start: number;
+  end: number;
+  phase: TeamPhase;
+  label: string;
+  isFinal: boolean;
+}
+
+/**
+ * Derive ordered human-gated phases from a team's step list.
+ * - No `endsPrototype` or `gateLabel` -> `[]` (single-pass team).
+ * - Only `endsPrototype` -> legacy 2-phase `[prototype, production]`.
+ * - Custom `gateLabel` (optionally combined with `endsPrototype`) -> multi-milestone phases ending with `production`.
+ */
+export function teamPhases(team: Pick<ProjectTeamDraft, "steps">): TeamPhaseDefinition[] {
+  const gates = team.steps.flatMap((s, i) => (s.endsPrototype || s.gateLabel) ? [i] : []);
+  if (!gates.length) return [];
+  const phases: TeamPhaseDefinition[] = [];
+  let start = 0;
+  for (const end of gates) {
+    const s = team.steps[end]!;
+    phases.push({
+      index: phases.length,
+      start,
+      end,
+      phase: s.endsPrototype ? "prototype" : "milestone",
+      label: s.gateLabel ?? "原型",
+      isFinal: false,
+    });
+    start = end + 1;
+  }
+  if (start < team.steps.length) {
+    phases.push({
+      index: phases.length,
+      start,
+      end: team.steps.length - 1,
+      phase: "production",
+      label: "正式产品",
+      isFinal: true,
+    });
+  }
+  return phases;
+}
+
+export function hasTeamPhases(team: Pick<ProjectTeamDraft, "steps">) {
+  return teamPhases(team).length >= 2;
+}
+
 export type ProjectTeam = ProjectTeamDraft & {
   id: string;
   companyId: string;
@@ -120,6 +226,7 @@ export const decideTeamPhaseSchema = z.object({
   decision: z.enum(["approve","return"]),
   feedback: z.string().trim().max(6000),
   restartFromStep: z.number().int().nonnegative().optional(),
+  useLatestTeamRevision: z.boolean().optional(),
 }).strict().superRefine((d, ctx) => {
   if (d.decision === "return" && d.feedback.length === 0) {
     ctx.addIssue({ code: "custom", path: ["feedback"], message: "请告诉团队需要重做什么。" });
@@ -127,9 +234,11 @@ export const decideTeamPhaseSchema = z.object({
   if (d.decision !== "return" && d.restartFromStep !== undefined) {
     ctx.addIssue({ code: "custom", path: ["restartFromStep"], message: "仅退回时可指定重做的起始步骤。" });
   }
+  if (d.useLatestTeamRevision && d.restartFromStep !== undefined) {
+    ctx.addIssue({ code: "custom", path: ["restartFromStep"], message: "升级到团队最新流程时不能同时指定定向迭代起始步骤。" });
+  }
 });
 export type TeamPhaseDecision = z.infer<typeof decideTeamPhaseSchema>;
-export type TeamPhase = "prototype" | "production";
 export interface TeamPhaseStepSummary {
   index: number;
   title: string;
@@ -139,6 +248,9 @@ export interface TeamPhaseStepSummary {
 export interface TeamPhaseRound {
   id: string;
   phase: TeamPhase;
+  phaseIndex?: number;
+  phaseLabel?: string;
+  teamRevision?: number;
   number: number;
   startStep?: number;
   tasks: TeamWorkResult["tasks"];
@@ -160,8 +272,13 @@ export interface TeamPhaseReview {
   title: string;
   idea: string;
   teamRevision: number;
+  latestTeamRevision?: number;
+  canUpgradeTeamRevision?: boolean;
   round: TeamPhaseRound;
   history: TeamPhaseRound[];
+  phaseIndex?: number;
+  phaseLabel?: string;
+  phases?: TeamPhaseDefinition[];
   phaseSteps?: TeamPhaseStepSummary[];
   files: TeamDeliveryFile[];
   evidence: string;

@@ -3662,6 +3662,13 @@
       "when": 1798368116904,
       "tag": "0524_rare_frank_castle",
       "breakpoints": true
+    },
+    {
+      "idx": 525,
+      "version": "7",
+      "when": 1798702775556,
+      "tag": "0525_romantic_outlaw_kid",
+      "breakpoints": true
     }
   ]
 }

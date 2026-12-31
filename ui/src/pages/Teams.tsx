@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowUpRight, Copy, Folder, Pencil, Plus, Sparkles, Trash2, Users } from "lucide-react";
-import { prototypeEnd, type ProjectTeam, type ProjectTeamDraft } from "@paperclipai/shared";
+import { hasTeamPhases, prototypeEnd, type ProjectTeam, type ProjectTeamDraft } from "@paperclipai/shared";
 import { agentsApi } from "@/api/agents";
 import { projectTeamsApi, projectTeamsQuery } from "@/api/projectTeams";
 import { describeError } from "@/api/errors";
@@ -40,9 +40,17 @@ function readFocus(team:ProjectTeam, params:URLSearchParams): TeamFocus {
   }
   const gate = params.get("gate");
   const boundary = prototypeEnd(team);
-  if (current && boundary >= 0 && (gate === "idea" || gate === "prototype" || gate === "release")) {
-    const at = gate === "idea" ? 0 : gate === "prototype" ? boundary : team.steps.length - 1;
-    return {view:"flow",step:at,member:team.steps[at].agentId,panel:gate};
+  if (current && hasTeamPhases(team) && gate) {
+    if (gate === "idea" || gate === "release" || (gate === "prototype" && boundary >= 0)) {
+      const at = gate === "idea" ? 0 : gate === "prototype" ? boundary : team.steps.length - 1;
+      return {view:"flow",step:at,member:team.steps[at].agentId,panel:gate};
+    }
+    if (gate.startsWith("milestone-")) {
+      const at = Number(gate.slice("milestone-".length));
+      if (Number.isInteger(at) && team.steps[at]?.gateLabel) {
+        return {view:"flow",step:at,member:team.steps[at].agentId,panel:`milestone-${at}`};
+      }
+    }
   }
   if (current && team.steps[index]) return {view:"flow",step,member:team.steps[step].agentId,
     panel:params.has("branch") && team.steps[step].returnRule ? "branch" : undefined};
@@ -89,7 +97,7 @@ function TeamHub({companyId}: { companyId: string }) {
       search.set("rev",String(target.revision));
       search.set("step",String(next.step+1));
       if (next.panel === "branch") search.set("branch","1");
-      if (next.panel === "idea" || next.panel === "prototype" || next.panel === "release") search.set("gate",next.panel);
+      if (next.panel === "idea" || next.panel === "prototype" || next.panel === "release" || next.panel?.startsWith("milestone-")) search.set("gate",next.panel);
       if (next.view === "org") { search.set("view","org"); search.set("member",next.member); }
     }
     setParams(search,{replace:!saved,preventScrollReset:true});

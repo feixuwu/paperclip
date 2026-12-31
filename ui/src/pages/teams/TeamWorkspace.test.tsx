@@ -182,4 +182,52 @@ describe("visual team workspace", () => {
     click(button("加入 Person-1199"));
     expect(add.mock.calls[0][0].leadAgentId).toBe("a1199");
   });
+
+  it("edits multi-target return routing, milestone gate labels, and SSOT paths", async () => {
+    const update = vi.spyOn(projectTeamsApi, "update").mockImplementation(async (_company, current, draft) => ({ ...current, ...draft, revision: 4 }));
+    render(editor({ ...firstFocus(team), step: 0 }));
+
+    // Set a custom milestone gateLabel on step 0 ("做原型").
+    const gateInput = detail().querySelector<HTMLInputElement>('input[placeholder*="概念立项"]')!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(gateInput, "概念立项");
+      gateInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(card("milestone-0")).not.toBeNull();
+
+    // Add a return rule with an alternate route on step 1 ("检查运行", reviewer = agents[2]).
+    click(card(1));
+    click(button("添加条件分支"));
+    const receiver = detail().querySelector<HTMLSelectElement>('[aria-label="退回给谁"]')!;
+    act(() => { receiver.value = agents[1].id; receiver.dispatchEvent(new Event("change", { bubbles: true })); });
+    click(button("添加分流"));
+    const altCond = detail().querySelector<HTMLInputElement>('input[placeholder*="策划规则矛盾"]')!;
+    const altTarget = detail().querySelector<HTMLSelectElement>('[aria-label="分流 1 退给谁"]')!;
+    const altAction = Array.from(detail().querySelectorAll<HTMLTextAreaElement>("textarea")).at(-1)!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(altCond, "玩法体验问题");
+      altCond.dispatchEvent(new Event("input", { bubbles: true }));
+      altTarget.value = agents[0].id;
+      altTarget.dispatchEvent(new Event("change", { bubbles: true }));
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(altAction, "调整玩法规则后复测");
+      altAction.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(button("第 2 步的退回条件").textContent).toContain("等 2 路");
+
+    // Set SSOT paths in Team Settings.
+    click(button("团队设置"));
+    const ssotArea = detail().querySelector<HTMLTextAreaElement>('[aria-label="单一真相源文档"]')!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(ssotArea, "docs/GDD.md\ndocs/ARCHITECTURE.md");
+      ssotArea.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+
+    await act(async () => button("保存新版本").click());
+    const draft = update.mock.calls[0][2];
+    expect(draft.steps[0].gateLabel).toBe("概念立项");
+    expect(draft.steps[1].returnRule?.alternateTargets).toEqual([
+      { condition: "玩法体验问题", agentId: agents[0].id, action: "调整玩法规则后复测" },
+    ]);
+    expect(draft.ssotPaths).toEqual(["docs/GDD.md", "docs/ARCHITECTURE.md"]);
+  });
 });
