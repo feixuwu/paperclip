@@ -1602,6 +1602,69 @@ describeEmbeddedPostgres("run-dispatch postgres adapter", () => {
       });
     });
 
+    it("does not park an executor continuation when the review stage already returned changes_requested", async () => {
+      const { companyId, agentId } = await seedCompanyAndAgent();
+      const reviewerId = randomUUID();
+      await seedAgent({ id: reviewerId, companyId, name: "Reviewer" });
+      const issueId = randomUUID();
+      const stageId = randomUUID();
+      await seedIssue({
+        companyId,
+        issueId,
+        status: "in_progress",
+        assigneeAgentId: agentId,
+        executionState: {
+          status: "changes_requested",
+          currentStageId: stageId,
+          currentStageIndex: 0,
+          currentStageType: "review",
+          currentParticipant: { type: "agent", agentId: reviewerId, userId: null },
+          returnAssignee: { type: "agent", agentId, userId: null },
+          completedStageIds: [],
+          lastDecisionId: randomUUID(),
+          lastDecisionOutcome: "changes_requested",
+          changesRequestedCount: 1,
+        },
+      });
+      await seedContinuationSummary({
+        companyId,
+        issueId,
+        agentId,
+        body: [
+          "# Continuation Summary",
+          "",
+          "## Next Action",
+          "",
+          "- Wait for reviewer feedback or approval before continuing executor work.",
+        ].join("\n"),
+      });
+
+      const adapter = createPostgresRunDispatchAdapter(db);
+      const runId = await seedRun({
+        companyId,
+        agentId,
+        contextSnapshot: {
+          issueId,
+          wakeReason: "issue_continuation_needed",
+          retryReason: "issue_continuation_needed",
+          executionStage: {
+            stageId,
+            wakeRole: "executor",
+            stageType: "review",
+            lastDecisionOutcome: "changes_requested",
+          },
+        },
+      });
+      const result = await adapter.cancelStaleQueuedRun({
+        runId,
+        companyId,
+        expectedStatus: "queued",
+        now: new Date(),
+      });
+
+      expect(result).toMatchObject({ outcome: "not_stale" });
+    });
+
     it("keeps a continuation queued after the summary was refreshed for an issue back in progress", async () => {
       const { companyId, agentId } = await seedCompanyAndAgent();
       const issueId = randomUUID();

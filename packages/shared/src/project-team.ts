@@ -119,14 +119,28 @@ export const decideTeamPhaseSchema = z.object({
   evidence: z.string().length(64),
   decision: z.enum(["approve","return"]),
   feedback: z.string().trim().max(6000),
-}).strict().refine(d => d.decision !== "return" || d.feedback.length > 0,
-  {path:["feedback"],message:"请告诉团队需要重做什么。"});
+  restartFromStep: z.number().int().nonnegative().optional(),
+}).strict().superRefine((d, ctx) => {
+  if (d.decision === "return" && d.feedback.length === 0) {
+    ctx.addIssue({ code: "custom", path: ["feedback"], message: "请告诉团队需要重做什么。" });
+  }
+  if (d.decision !== "return" && d.restartFromStep !== undefined) {
+    ctx.addIssue({ code: "custom", path: ["restartFromStep"], message: "仅退回时可指定重做的起始步骤。" });
+  }
+});
 export type TeamPhaseDecision = z.infer<typeof decideTeamPhaseSchema>;
 export type TeamPhase = "prototype" | "production";
+export interface TeamPhaseStepSummary {
+  index: number;
+  title: string;
+  role: string;
+  parallel: boolean;
+}
 export interface TeamPhaseRound {
   id: string;
   phase: TeamPhase;
   number: number;
+  startStep?: number;
   tasks: TeamWorkResult["tasks"];
   deliveryCount?: number;
   previewUrl?: string;
@@ -148,6 +162,7 @@ export interface TeamPhaseReview {
   teamRevision: number;
   round: TeamPhaseRound;
   history: TeamPhaseRound[];
+  phaseSteps?: TeamPhaseStepSummary[];
   files: TeamDeliveryFile[];
   evidence: string;
   ready: boolean;

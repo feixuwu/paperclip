@@ -6118,7 +6118,8 @@ export function issueRoutes(
       return false;
     }
     if (req.actor.source === "agent_jwt" && req.actor.runId &&
-        issue.assigneeAgentId === null && issue.assigneeUserId) {
+        ((issue.assigneeAgentId === null && issue.assigneeUserId) ||
+         (issue.assigneeAgentId !== null && issue.assigneeAgentId !== actorAgentId))) {
       const run = await heartbeat.getRun(req.actor.runId);
       if (run?.agentId === actorAgentId) assertHandedOffRunTaskOwnership(run, issue);
     }
@@ -16389,6 +16390,25 @@ export function issueRoutes(
           runToStopForReassignment.agentId === req.actor.agentId &&
           runToStopForReassignment.companyId === existing.companyId &&
           runToStopForReassignment.contextSnapshot?.issueId === existing.id;
+        // A legacy run handing off its own task via an execution-policy review
+        // transition (submit to review or request changes) finishes its turn
+        // cleanly instead of killing its own in-flight HTTP request before the
+        // issue update commits. The update clears the execution lock and moves
+        // ownership; later mutations from the outgoing run are rejected by
+        // assertHandedOffRunTaskOwnership.
+        const isLegacyWorkflowSelfHandoff =
+          transition.workflowControlledAssignment === true &&
+          req.actor.type === "agent" &&
+          req.actor.source === "agent_jwt" &&
+          typeof nextAssigneeAgentId === "string" &&
+          nextAssigneeAgentId !== existing.assigneeAgentId &&
+          nextAssigneeUserId === null &&
+          req.actor.agentId === existing.assigneeAgentId &&
+          runToStopForReassignment?.runtimeMode === "legacy" &&
+          runToStopForReassignment.id === req.actor.runId &&
+          runToStopForReassignment.agentId === req.actor.agentId &&
+          runToStopForReassignment.companyId === existing.companyId &&
+          runToStopForReassignment.contextSnapshot?.issueId === existing.id;
         // Record the native hand-off on the run before the task changes, so the
         // run's terminal fence accepts the task it gave away. A failed update
         // leaves the record unused: the fence also requires the person to own it.
@@ -16402,7 +16422,7 @@ export function issueRoutes(
             runId: runToStopForReassignment.id,
           });
         }
-        if (runToStopForReassignment && !isHumanSelfHandoff) {
+        if (runToStopForReassignment && !isHumanSelfHandoff && !isLegacyWorkflowSelfHandoff) {
           let cancelled: Awaited<ReturnType<typeof heartbeat.cancelRun>> = null;
           try {
             cancelled = await heartbeat.cancelRun(

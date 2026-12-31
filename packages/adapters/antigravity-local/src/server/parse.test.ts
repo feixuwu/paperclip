@@ -54,8 +54,23 @@ describe("antigravity_local parser & sessionCodec", () => {
     expect(isAntigravityUnknownSessionError("", "Error: conversation not found")).toBe(true);
     expect(isAntigravityUnknownSessionError("OK", "")).toBe(false);
 
-    const encoded = sessionCodec.serialize({ sessionId: "conv-123", cwd: "G:\\work" });
-    expect(sessionCodec.deserialize(encoded)).toEqual({ sessionId: "conv-123", cwd: "G:\\work" });
+    const encoded = sessionCodec.serialize({ sessionId: "conv-123", cwd: "G:\\work", taskId: "task-42" });
+    expect(sessionCodec.deserialize(encoded)).toEqual({ sessionId: "conv-123", cwd: "G:\\work", taskId: "task-42" });
     expect(sessionCodec.getDisplayId?.(encoded)).toBe("conv-123");
+  });
+
+  it("accumulates step_update usage without double-counting repeated step_index, and prefers result.usage when present", () => {
+    const partial = [
+      JSON.stringify({ event: "step_update", step_update: { step_index: 1, state: "ACTIVE", step_type: "agent_response", text_delta: "A", usage: { input_tokens: 60, output_tokens: 10, cache_read_tokens: 20 } } }),
+      JSON.stringify({ event: "step_update", step_update: { step_index: 1, state: "DONE", step_type: "agent_response", text_delta: "", usage: { input_tokens: 100, output_tokens: 20, cache_read_tokens: 50 } } }),
+      JSON.stringify({ event: "step_update", step_update: { step_index: 2, state: "DONE", step_type: "agent_response", text_delta: "B", usage: { input_tokens: 250, output_tokens: 40, cache_read_tokens: 150 } } }),
+    ].join("\n");
+    expect(parseAntigravityJsonl(partial).usage).toEqual({ inputTokens: 350, cachedInputTokens: 200, outputTokens: 60 });
+
+    const complete = [
+      partial,
+      JSON.stringify({ event: "result", result: { status: "SUCCESS", response: "AB", usage: { input_tokens: 355, output_tokens: 61, cache_read_tokens: 200 } } }),
+    ].join("\n");
+    expect(parseAntigravityJsonl(complete).usage).toEqual({ inputTokens: 355, cachedInputTokens: 200, outputTokens: 61 });
   });
 });

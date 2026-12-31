@@ -6,9 +6,9 @@ import {
 } from "@paperclipai/db";
 import {
   prototypeEnd, type ProjectTeam, type ProjectTeamDraft, type StartTeamWork,
-  type TeamPhase, type TeamPhaseReview, type TeamPhaseRound,
+  type TeamPhase, type TeamPhaseReview, type TeamPhaseRound, type TeamPhaseStepSummary,
 } from "@paperclipai/shared";
-import { conflict, notFound } from "../errors.js";
+import { conflict, notFound, unprocessable } from "../errors.js";
 
 export type StoredTeamRun = typeof projectTeamRuns.$inferSelect;
 export type ReviewScope = { companyId: string; projectId: string; ownerUserId: string };
@@ -18,16 +18,38 @@ export function ownedRuns(scope: ReviewScope) {
     eq(projectTeamRuns.ownerUserId,scope.ownerUserId));
 }
 
-export function openRound(phase: TeamPhase, number: number): TeamPhaseRound {
-  return {id:randomUUID(),phase,number,tasks:[]};
+export function openRound(phase: TeamPhase, number: number, startStep?: number): TeamPhaseRound {
+  return {id:randomUUID(),phase,number,tasks:[],...(startStep && startStep > 0 ? {startStep} : {})};
+}
+
+function phaseStepSlice(team: ProjectTeamDraft, phase: TeamPhase) {
+  const split = prototypeEnd(team)+1;
+  if (split <= 0 || split >= team.steps.length) throw conflict("团队缺少完整的原型与正式制作阶段。");
+  return phase === "prototype" ? team.steps.slice(0,split) : team.steps.slice(split);
+}
+
+function summarizePhaseSteps(team: ProjectTeamDraft, phase: TeamPhase): TeamPhaseStepSummary[] {
+  const split = prototypeEnd(team)+1;
+  if (split <= 0 || split >= team.steps.length) return [];
+  const roles = new Map(team.members.map(m => [m.agentId, m.role]));
+  const slice = phase === "prototype" ? team.steps.slice(0,split) : team.steps.slice(split);
+  return slice.map((step, index) => ({
+    index,
+    title: step.title,
+    role: roles.get(step.agentId) ?? "",
+    parallel: step.parallel,
+  }));
 }
 
 export function phasePlan(team: ProjectTeamDraft, title: string, idea: string,
   round: TeamPhaseRound, history: TeamPhaseRound[]) {
-  const split = prototypeEnd(team)+1;
-  if (split <= 0 || split >= team.steps.length) throw conflict("团队缺少完整的原型与正式制作阶段。");
+  const fullSteps = phaseStepSlice(team, round.phase);
+  const start = round.startStep ?? 0;
+  if (start < 0 || start >= fullSteps.length || (start > 0 && fullSteps[start]!.parallel)) {
+    throw unprocessable("请从本阶段某一组步骤的起点开始定向迭代。");
+  }
   const prototype = round.phase === "prototype";
-  const steps = prototype ? team.steps.slice(0,split) : team.steps.slice(split);
+  const steps = fullSteps.slice(start);
   const stage = prototype ? "原型" : "正式制作";
   const last = history.at(-1);
   const accepted = history.find(r => r.phase === "prototype" && r.decision === "approve");
@@ -36,6 +58,19 @@ export function phasePlan(team: ProjectTeamDraft, title: string, idea: string,
     const file = r.files?.find(f=>/\.html?$/i.test(f.name)) ?? r.files?.[0];
     return `交付任务 ${task.identifier ?? task.id}` + (file ? `（附件 ${file.id}，SHA-256 ${file.sha256}）` : "");
   };
+  const baseline = start > 0
+    ? [...history].reverse().find(r => r.phase === round.phase && (r.startStep ?? 0) === 0)
+    : undefined;
+  const retainedContext = start > 0 && last?.decision === "return"
+    ? [
+        `本次为定向迭代：保留前 ${start} 步的既有结论与前置产出，直接从本阶段第 ${start + 1} 步「${fullSteps[start]!.title}」起步修订。`,
+        `上一轮参考任务（${link(last)}）：${last.tasks.map(t => t.identifier ?? t.id).join("、")}。`,
+        baseline && baseline.id !== last.id
+          ? `保留的前置基线轮次（第 ${baseline.number} 轮，${link(baseline)}）：${baseline.tasks.slice(0, start).map(t => t.identifier ?? t.id).join("、")}。`
+          : null,
+        "除非用户明确要求，不要推翻未涉及的前置方案。",
+      ].filter(Boolean).join("")
+    : null;
   const brief = [
     "## 用户创意",idea,
     `## ${stage}第 ${round.number} 轮`,
@@ -43,6 +78,7 @@ export function phasePlan(team: ProjectTeamDraft, title: string, idea: string,
       : "只制作基于已验收原型的正式候选产品，交付后等发起人亲自验收。不要重启原型设计，也不要对外发布。",
     accepted && `已验收的原型见 ${link(accepted)}。用户意见：${accepted.feedback || "通过，保留已验收的核心体验。"}`,
     last?.decision === "return" && `用户退回了上一轮 ${link(last)}。本轮必须针对以下意见重做：\n${last.feedback}`,
+    retainedContext,
     "新文件请单独存放，保留以往各版和验收依据。最后一步请在本任务附上可以检查的交付文件、版本说明和体验方法。不要替用户验收，也不要重复创建验收任务。团队内部的返修、复测按已有授权自行处理，仍需遵守必要的审批与预算限制。",
   ].filter(Boolean).join("\n\n");
   return {steps,brief,title:`${title} · ${stage}第 ${round.number} 轮`};
@@ -70,7 +106,7 @@ export async function adoptPrototype(db: Db, scope: ReviewScope, input: StartTea
 
 const reviewColumns = {
   id:projectTeamRuns.id,title:projectTeamRuns.title,idea:projectTeamRuns.idea,
-  teamRevision:projectTeamRuns.teamRevision,rounds:projectTeamRuns.rounds,
+  teamRevision:projectTeamRuns.teamRevision,team:projectTeamRuns.team,rounds:projectTeamRuns.rounds,
 };
 type ReviewData = Pick<StoredTeamRun,keyof typeof reviewColumns>;
 
@@ -127,7 +163,8 @@ export async function inspectReviews(db: Db, scope: ReviewScope, runs: ReviewDat
     const evidence = createHash("sha256").update(JSON.stringify([round.id,batch,attachments,delivery.map(id=>revisions.get(id))])).digest("hex");
     return {
       id:run.id,title:run.title,idea:run.idea,teamRevision:run.teamRevision,
-      round,history:run.rounds.slice(0,-1),files:round.files ?? attachments,
+      round,history:run.rounds.slice(0,-1),phaseSteps:summarizePhaseSteps(run.team,round.phase),
+      files:round.files ?? attachments,
       completed,missing,ready:!round.decision && !missing && completed===round.tasks.length,evidence,
     };
   });

@@ -34,7 +34,8 @@ export function HumanStages({active}:{active:number}) {
 }
 
 function stageLabel(round: TeamPhaseRound) {
-  return (round.phase==="prototype" ? "原型" : "正式产品") + " · 第 " + round.number + " 轮";
+  return (round.phase==="prototype" ? "原型" : "正式产品") + " · 第 " + round.number + " 轮"
+    + (round.startStep ? `（第 ${round.startStep + 1} 步起）` : "");
 }
 
 function ReviewActions({review,project,close}:{
@@ -42,14 +43,20 @@ function ReviewActions({review,project,close}:{
 }) {
   const {round} = review;
   const prototype = round.phase==="prototype";
+  const restartOptions = (review.phaseSteps ?? []).filter(step=>step.index > 0 && !step.parallel);
   const [feedback,setFeedback] = useState(round.feedback ?? "");
+  const [returnScope,setReturnScope] = useState<"full"|"directed">("full");
+  const [restartFromStep,setRestartFromStep] = useState<number>(restartOptions[0]?.index ?? 0);
   const [snapshot,setSnapshot] = useState(review.evidence);
   const client = useQueryClient();
   const navigate = useNavigate();
   const {pushToast} = useToastActions();
+  const directedStep = returnScope === "directed" && restartOptions.some(s=>s.index === restartFromStep)
+    ? restartFromStep : undefined;
   const decision = useMutation({
     mutationFn:(value:TeamPhaseDecision["decision"])=>projectTeamsApi.decide(project.companyId,project.id,review.id,{
       roundId:round.id,evidence:snapshot,feedback:feedback.trim(),decision:value,
+      ...(value === "return" && directedStep ? {restartFromStep:directedStep} : {}),
     }),
     onSuccess:async (result,choice)=>{
       close();
@@ -59,6 +66,7 @@ function ReviewActions({review,project,close}:{
       ]);
       const task = result.tasks[0];
       const title = !task ? "发布前验收已通过，尚未对外发布" : choice === "approve" ? "正式制作已开始" :
+        directedStep ? `已启动定向迭代（从第 ${directedStep + 1} 步起步）` :
         prototype ? "已按你的意见重新启动原型设计" : "已退回正式制作，原型验收仍然有效";
       pushToast({title,body:result.warnings.join(" ") || review.title,tone:result.warnings.length?"error":"success"});
       if (task) navigate(`${projectUrl(project)}/issues?view=flow&review=${review.id}&task=${task.id}&follow=1`);
@@ -67,6 +75,7 @@ function ReviewActions({review,project,close}:{
   });
   const busy = decision.isPending;
   const stale = snapshot !== review.evidence;
+  const selectedStep = restartOptions.find(s=>s.index === restartFromStep);
   return <Dialog open onOpenChange={open=>{if(!busy&&!open)close();}}>
     <DialogContent className="flex max-h-(--sz-calc-18) flex-col sm:max-w-xl" aria-describedby={undefined}
       onInteractOutside={e=>e.preventDefault()}>
@@ -79,8 +88,37 @@ function ReviewActions({review,project,close}:{
             value={feedback} disabled={busy} maxLength={6000} onChange={e=>setFeedback(e.target.value)}
             placeholder={prototype ? "哪一刻让你不想再玩？你希望下一版保留什么、推翻什么？" : "哪里还没达到发布要求？请写下需要修改的地方和你期望的结果。"}/>
         </label>
+        {restartOptions.length > 0 && <div className="grid gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-medium">退回范围</span>
+            <div role="group" aria-label="退回范围" className="flex flex-wrap gap-1">
+              <Button type="button" size="sm" variant={returnScope==="full"?"secondary":"outline"} disabled={busy}
+                aria-pressed={returnScope==="full"} onClick={()=>setReturnScope("full")}>
+                推翻重做（从第 1 步）
+              </Button>
+              <Button type="button" size="sm" variant={returnScope==="directed"?"secondary":"outline"} disabled={busy}
+                aria-pressed={returnScope==="directed"} onClick={()=>{
+                  setReturnScope("directed");
+                  if (!restartOptions.some(s=>s.index === restartFromStep)) setRestartFromStep(restartOptions[0]!.index);
+                }}>
+                定向迭代（跳过前期步骤）
+              </Button>
+            </div>
+          </div>
+          {returnScope==="directed" && <label className="grid gap-1.5 text-xs font-medium text-muted-foreground">
+            从哪一步开始修订
+            <NativeSelect aria-label="定向迭代起始步骤" className="text-base text-foreground md:text-sm"
+              value={restartFromStep} disabled={busy} onChange={e=>setRestartFromStep(Number(e.target.value))}>
+              {restartOptions.map(step=><option key={step.index} value={step.index}>
+                第 {step.index + 1} 步 · {step.title}{step.role ? `（${step.role}）` : ""}
+              </option>)}
+            </NativeSelect>
+          </label>}
+        </div>}
         <div className="flex flex-col gap-2 rounded-lg bg-muted/60 p-3 leading-relaxed">
-          <p><RotateCcw className="mr-1.5 inline size-4"/>{prototype
+          <p><RotateCcw className="mr-1.5 inline size-4"/>{returnScope==="directed" && selectedStep
+            ? `定向迭代会保留前 ${selectedStep.index} 步的既有结论，直接从第 ${selectedStep.index + 1} 步「${selectedStep.title}」起步修订，完成后再请你验收。`
+            : prototype
             ? "退回后，团队会带着创意和你的意见，从方案开始重做原型，完成后再请你验收。"
             : "退回后，只重做正式制作和测试。之前通过的原型会保留。"}</p>
           <p><ArrowRight className="mr-1.5 inline size-4"/>{prototype
@@ -97,7 +135,7 @@ function ReviewActions({review,project,close}:{
         <Button variant="ghost" disabled={busy} onClick={close}>取消</Button>
         <div className="flex flex-wrap items-center gap-2">
           <Button variant="outline" disabled={stale||busy||!feedback.trim()} onClick={()=>decision.mutate("return")}>
-            {prototype?"退回重做原型":"退回正式制作"}
+            {returnScope==="directed" ? "退回定向迭代" : prototype ? "退回重做原型" : "退回正式制作"}
           </Button>
           <Button disabled={stale||busy} onClick={()=>decision.mutate("approve")}>
             {prototype?"通过，开始正式制作":"通过发布前验收"}

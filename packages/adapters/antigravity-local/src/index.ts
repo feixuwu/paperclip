@@ -2,6 +2,7 @@ export const type = "antigravity_local";
 export const label = "Antigravity CLI (local)";
 
 export const DEFAULT_ANTIGRAVITY_LOCAL_MODEL = "gemini-4-neon-high";
+export const DEFAULT_ANTIGRAVITY_LOCAL_TIMEOUT_SEC = 900;
 
 export const models = [
   { id: "gemini-4-neon-high", label: "Gemini Neon (High)" },
@@ -46,6 +47,6 @@ Core fields:
 - env (object, optional): KEY=VALUE environment variables
 
 Operational fields:
-- timeoutSec (number, optional): run timeout in seconds (0 = unlimited)
+- timeoutSec (number, optional): run timeout in seconds (defaults to 900; 0 = unlimited)
 - graceSec (number, optional): SIGTERM grace period in seconds
 `;

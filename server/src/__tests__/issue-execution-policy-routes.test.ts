@@ -24,7 +24,7 @@ const mockHeartbeatService = vi.hoisted(() => ({
   wakeup: vi.fn(async () => undefined),
   triggerIssueMonitor: vi.fn(async (): Promise<{ outcome: "triggered" } | { outcome: "skipped"; reason: string }> => ({ outcome: "triggered" })),
   reportRunActivity: vi.fn(async () => undefined),
-  getRun: vi.fn(async () => null),
+  getRun: vi.fn(async (): Promise<Record<string, unknown> | null> => null),
   getActiveRunForAgent: vi.fn(async () => null),
   getQueuedAssignmentRunForIssue: vi.fn(async () => null),
   cancelRun: vi.fn(async () => null),
@@ -179,6 +179,7 @@ type TestActor =
       agentId: string;
       companyId: string;
       runId: string | null;
+      source?: string;
     };
 
 function loadAppModules() {
@@ -1761,5 +1762,163 @@ describe("issue execution policy routes", () => {
       "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
       expect.objectContaining({ expectedExecutionPolicy: issue.executionPolicy }),
     );
+  });
+
+  it("lets a legacy agent run finish cleanly on workflow-controlled review submission and return handoffs", async () => {
+    const issueId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const submitterId = "33333333-3333-4333-8333-333333333333";
+    const reviewerId = "44444444-4444-4444-8444-444444444444";
+    const submitRunId = "55555555-5555-4555-8555-555555555555";
+    const reviewRunId = "66666666-6666-4666-8666-666666666666";
+    const stageId = "11111111-1111-4111-8111-111111111111";
+    const reviewPolicy = normalizeIssueExecutionPolicy({
+      maxReviewRounds: 3,
+      stages: [{ id: stageId, type: "review", participants: [{ type: "agent", agentId: reviewerId }] }],
+    })!;
+    const submitIssue = {
+      ...stagedPolicyIssue(),
+      status: "in_progress",
+      assigneeAgentId: submitterId,
+      executionRunId: submitRunId,
+      checkoutRunId: submitRunId,
+      executionPolicy: reviewPolicy,
+      executionState: initialTeamReviewState({
+        condition: "规则不清",
+        pass: "方案可实现",
+        agentId: submitterId,
+        action: "补齐规格",
+        maxReturns: 2,
+        reviewerAgentId: reviewerId,
+        stageId,
+      }),
+    };
+    mockIssueService.getById.mockResolvedValue(submitIssue);
+    mockIssueService.update.mockImplementation(async (_id: string, patch: Record<string, unknown>) => ({
+      ...submitIssue,
+      ...patch,
+      updatedAt: new Date(),
+    }));
+    mockHeartbeatService.getRun.mockResolvedValue({
+      id: submitRunId,
+      companyId: "company-1",
+      agentId: submitterId,
+      runtimeMode: "legacy",
+      status: "running",
+      contextSnapshot: { issueId },
+    });
+
+    const submitRes = await request(await createApp({
+      ...assigneeAgentActor,
+      source: "agent_jwt",
+      runId: submitRunId,
+    }))
+      .patch(`/api/issues/${issueId}`)
+      .send({ status: "in_review", comment: "提交第 7 步方案复核" });
+
+    expect(submitRes.status, JSON.stringify(submitRes.body)).toBe(200);
+    expect(mockHeartbeatService.cancelRun).not.toHaveBeenCalled();
+    expect(mockIssueService.update).toHaveBeenCalledWith(
+      issueId,
+      expect.objectContaining({ status: "in_review", assigneeAgentId: reviewerId }),
+      expect.anything(),
+    );
+
+    mockHeartbeatService.cancelRun.mockClear();
+    mockIssueService.update.mockClear();
+    const originalSelectWhere = mockDbSelectWhere.getMockImplementation();
+    try {
+      mockDbSelectWhere.mockImplementation(() => ({
+        for: () => ({
+          then: (onFulfilled: (rows: unknown[]) => unknown, onRejected?: (reason: unknown) => unknown) =>
+            Promise.resolve([{
+              id: reviewRunId,
+              companyId: "company-1",
+              agentId: reviewerId,
+              contextSnapshot: { issueId },
+              permissions: null,
+            }]).then(onFulfilled, onRejected),
+        }),
+        then: (onFulfilled: (rows: unknown[]) => unknown, onRejected?: (reason: unknown) => unknown) =>
+          Promise.resolve([{
+            id: reviewRunId,
+            companyId: "company-1",
+            agentId: reviewerId,
+            contextSnapshot: { issueId },
+            permissions: null,
+          }]).then(onFulfilled, onRejected),
+      }));
+      const reviewIssue = {
+        ...submitIssue,
+        status: "in_review",
+        assigneeAgentId: reviewerId,
+        executionRunId: reviewRunId,
+        checkoutRunId: reviewRunId,
+        executionState: {
+          ...submitIssue.executionState,
+          status: "pending",
+          currentStageId: stageId,
+          currentStageIndex: 0,
+          currentStageType: "review",
+          currentParticipant: { type: "agent", agentId: reviewerId, userId: null },
+        },
+      };
+      mockIssueService.getById.mockResolvedValue(reviewIssue);
+      mockIssueService.update.mockImplementation(async (_id: string, patch: Record<string, unknown>) => ({
+        ...reviewIssue,
+        ...patch,
+        updatedAt: new Date(),
+      }));
+      mockHeartbeatService.getRun.mockResolvedValue({
+        id: reviewRunId,
+        companyId: "company-1",
+        agentId: reviewerId,
+        runtimeMode: "legacy",
+        status: "running",
+        contextSnapshot: { issueId },
+      });
+
+      const returnRes = await request(await createApp({
+        type: "agent",
+        agentId: reviewerId,
+        companyId: "company-1",
+        source: "agent_jwt",
+        runId: reviewRunId,
+      }))
+        .patch(`/api/issues/${issueId}`)
+        .send({ status: "in_progress", comment: "补齐战例坐标后重提" });
+
+      expect(returnRes.status, JSON.stringify(returnRes.body)).toBe(200);
+      expect(mockHeartbeatService.cancelRun).not.toHaveBeenCalled();
+      expect(mockIssueService.update).toHaveBeenCalledWith(
+        issueId,
+        expect.objectContaining({ status: "in_progress", assigneeAgentId: submitterId }),
+        expect.anything(),
+      );
+
+      // A late mutation from the outgoing run after handoff is still rejected.
+      mockIssueService.update.mockClear();
+      mockIssueService.getById.mockResolvedValue({
+        ...reviewIssue,
+        status: "in_progress",
+        assigneeAgentId: submitterId,
+        executionRunId: null,
+        checkoutRunId: null,
+      });
+      const lateRes = await request(await createApp({
+        type: "agent",
+        agentId: reviewerId,
+        companyId: "company-1",
+        source: "agent_jwt",
+        runId: reviewRunId,
+      }))
+        .patch(`/api/issues/${issueId}`)
+        .send({ title: "Late mutation after handoff" });
+
+      expect(lateRes.status, JSON.stringify(lateRes.body)).toBe(403);
+      expect(lateRes.body.details).toMatchObject({ code: "issue_handed_off" });
+      expect(mockIssueService.update).not.toHaveBeenCalled();
+    } finally {
+      if (originalSelectWhere) mockDbSelectWhere.mockImplementation(originalSelectWhere);
+    }
   });
 });

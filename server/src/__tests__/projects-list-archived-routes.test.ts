@@ -301,6 +301,60 @@ describeEmbeddedPostgres("project list archived route defaults", () => {
     expect((await rows()).length).toBe(8);
   });
 
+  it("supports directed iteration from a chosen non-parallel step on human return", async () => {
+    const {companyId,activeProjectId:projectId} = await seed();
+    const app = createApp(db,boardActor(companyId));
+    const [lead, maker] = await db.insert(agents).values([{companyId,name:"Lead"},{companyId,name:"Maker"}]).returning();
+    const team = {name:"Directed studio",purpose:"Fast iteration",leadAgentId:lead.id,
+      members:[lead,maker].map(a=>({agentId:a.id,role:a.name,responsibility:"",managerId:a===lead?null:lead.id})),
+      steps:[
+        {title:"Market research",agentId:lead.id,instruction:"Research genre",parallel:false},
+        {title:"Gameplay polish",agentId:lead.id,instruction:"Refine rules",parallel:false},
+        {title:"Parallel check",agentId:maker.id,instruction:"Check edge cases",parallel:true},
+        {title:"Build prototype",agentId:maker.id,instruction:"Implement playable build",parallel:false,endsPrototype:true},
+        {title:"Production build",agentId:maker.id,instruction:"Ship production build",parallel:false},
+      ]};
+    const base = "/api/companies/"+companyId;
+    const {body:saved} = await request(app).post(base+"/project-teams").send(team).expect(201);
+    await request(app).patch("/api/projects/"+projectId).send({teamId:saved.id}).expect(200);
+    const wake = vi.spyOn(assignment,"queueIssueAssignmentWakeup").mockImplementation(()=>undefined);
+    const root = base+"/projects/"+projectId+"/team-work";
+    const input = {teamId:saved.id,revision:1,requestId:randomUUID(),mode:"coordinated",title:"Three Cities",brief:"Short tactics"};
+    const {body:first} = await request(app).post(root).send(input).expect(201);
+    expect(first.tasks).toHaveLength(4);
+    for (const t of first.tasks) await db.update(issues).set({status:"done",completedAt:new Date()}).where(eq(issues.id,t.id));
+    const ready = (await request(app).get(root+"/reviews").expect(200)).body[0];
+    expect(ready.phaseSteps.map((s:{index:number;parallel:boolean})=>[s.index,s.parallel])).toEqual([[0,false],[1,false],[2,true],[3,false]]);
+    const route = root+"/reviews/"+ready.id;
+    // Reject restarting from a parallel peer step or passing restartFromStep on approve.
+    await request(app).post(route).send({roundId:ready.round.id,evidence:ready.evidence,decision:"return",feedback:"Fix art",restartFromStep:2}).expect(422);
+    await request(app).post(route).send({roundId:ready.round.id,evidence:ready.evidence,decision:"approve",feedback:"",restartFromStep:1}).expect(400);
+    // Directed return jumping straight to step index 3 ("Build prototype") skips steps 0..2 and starts directly with Maker.
+    const {body:directed} = await request(app).post(route).send({
+      roundId:ready.round.id,evidence:ready.evidence,decision:"return",
+      feedback:"Keep rules, upgrade unit models and attack range rings",restartFromStep:3,
+    }).expect(201);
+    expect(directed.tasks).toHaveLength(1);
+    const [rebuilt] = await db.select().from(issues).where(eq(issues.id,directed.tasks[0].id));
+    expect(rebuilt.title).toContain("Build prototype");
+    expect(rebuilt.assigneeAgentId).toBe(maker.id);
+    expect(rebuilt.description).toContain("定向迭代");
+    expect(rebuilt.description).toContain("第 4 步：Build prototype");
+    expect(rebuilt.description).toContain("upgrade unit models");
+    expect((await request(app).get(root+"/reviews").expect(200)).body[0].round).toMatchObject({phase:"prototype",number:2,startStep:3});
+    // A second chained directed iteration still cites the baseline round 1 tasks for retained steps.
+    await db.update(issues).set({status:"done",completedAt:new Date()}).where(eq(issues.id,directed.tasks[0].id));
+    const ready2 = (await request(app).get(root+"/reviews").expect(200)).body[0];
+    const {body:directed2} = await request(app).post(route).send({
+      roundId:ready2.round.id,evidence:ready2.evidence,decision:"return",
+      feedback:"Tune attack range ring visibility",restartFromStep:3,
+    }).expect(201);
+    const [rebuilt2] = await db.select().from(issues).where(eq(issues.id,directed2.tasks[0].id));
+    expect(rebuilt2.description).toContain("保留的前置基线轮次（第 1 轮");
+    expect(rebuilt2.description).toContain(first.tasks[0].identifier!);
+    expect(wake).toHaveBeenCalledTimes(3);
+  });
+
   it("brings a complete earlier prototype into review without restarting it or treating delivery as approval", async () => {
     const {companyId,activeProjectId:projectId} = await seed();
     const app = createApp(db,boardActor(companyId));

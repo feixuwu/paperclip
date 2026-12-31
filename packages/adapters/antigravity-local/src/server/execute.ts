@@ -23,7 +23,7 @@ import {
   runChildProcess,
   selectPaperclipPromptSections,
 } from "@paperclipai/adapter-utils/server-utils";
-import { DEFAULT_ANTIGRAVITY_LOCAL_MODEL } from "../index.js";
+import { DEFAULT_ANTIGRAVITY_LOCAL_MODEL, DEFAULT_ANTIGRAVITY_LOCAL_TIMEOUT_SEC } from "../index.js";
 import {
   extractAntigravityRuntimeEvents,
   isAntigravityUnknownSessionError,
@@ -129,7 +129,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
   const model = asString(config.model, DEFAULT_ANTIGRAVITY_LOCAL_MODEL).trim();
   const effort = asString(config.effort, "").trim();
   const dangerouslySkipPermissions = asBoolean(config.dangerouslySkipPermissions, true);
-  const timeoutSec = asNumber(config.timeoutSec, 0);
+  const timeoutSec = Math.max(0, asNumber(config.timeoutSec, DEFAULT_ANTIGRAVITY_LOCAL_TIMEOUT_SEC));
   const graceSec = asNumber(config.graceSec, 15);
   const extraArgs = asStringArray(config.extraArgs);
   const instructionsFilePath = asString(config.instructionsFilePath, "").trim();
@@ -179,11 +179,15 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
     sections.push("For Paperclip API calls use PAPERCLIP_API_URL with Authorization: Bearer <PAPERCLIP_API_KEY> and X-Paperclip-Run-Id: <PAPERCLIP_RUN_ID> from the environment. Never print credentials. Work only on the assigned task.");
   }
 
+  const taskId = asString(context.taskId, "") || asString(context.issueId, "");
   const storedParams = parseObject(runtime.sessionParams);
   const runtimeSessionId = asString(storedParams.sessionId, runtime.sessionId ?? "").trim();
   const runtimeSessionCwd = asString(storedParams.cwd, "").trim();
+  const runtimeSessionTaskId = asString(storedParams.taskId, "").trim();
+  const sameTask = taskId ? runtimeSessionTaskId === taskId : runtimeSessionTaskId.length === 0;
   const canResume =
     runtimeSessionId.length > 0 &&
+    sameTask &&
     (runtimeSessionCwd.length === 0 || path.resolve(runtimeSessionCwd) === path.resolve(cwd));
   const initialSessionId = canResume ? runtimeSessionId : null;
 
@@ -269,7 +273,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       errorMessage,
       usage: parsed.usage,
       sessionId: resolvedSessionId,
-      sessionParams: resolvedSessionId ? { sessionId: resolvedSessionId, cwd } : null,
+      sessionParams: resolvedSessionId ? { sessionId: resolvedSessionId, cwd, ...(taskId ? { taskId } : {}) } : null,
       sessionDisplayId: resolvedSessionId,
       provider: "google",
       model: parsed.model || model || DEFAULT_ANTIGRAVITY_LOCAL_MODEL,

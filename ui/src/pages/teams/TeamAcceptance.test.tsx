@@ -110,4 +110,30 @@ describe("project human review",()=>{
     expect(button("发布前验收")).toBeUndefined();
     expect(projectTeamsApi.decide).not.toHaveBeenCalled();
   });
+
+  it("supports directed iteration from a chosen non-parallel step on return",async()=>{
+    view({
+      ...initial,
+      phaseSteps:[
+        {index:0,title:"研究同类游戏",role:"运营",parallel:false},
+        {index:1,title:"设计核心玩法",role:"主策划",parallel:false},
+        {index:2,title:"评审体验",role:"评审策划",parallel:true},
+        {index:3,title:"制作可试玩原型",role:"主程",parallel:false},
+      ],
+    });
+    act(()=>button("验收原型").click());
+    fill("保留玩法，直接优化士兵模型和攻击范围显示");
+    act(()=>button("定向迭代（跳过前期步骤）").click());
+    const select = document.querySelector<HTMLSelectElement>('[aria-label="定向迭代起始步骤"]')!;
+    expect(Array.from(select.options).map(o=>o.value)).toEqual(["1","3"]);
+    act(()=>{
+      select.value = "3";
+      select.dispatchEvent(new Event("change",{bubbles:true}));
+    });
+    await act(async()=>button("退回定向迭代").click());
+    expect(projectTeamsApi.decide).toHaveBeenCalledWith("studio","city","review",{
+      decision:"return",feedback:"保留玩法，直接优化士兵模型和攻击范围显示",
+      roundId:"v1",evidence:initial.evidence,restartFromStep:3,
+    });
+  });
 });

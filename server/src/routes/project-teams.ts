@@ -99,8 +99,9 @@ export function registerProjectTeamRoutes(router: Router, db: Db) {
       const names = await validateTeamRoster(conn, companyId, team, true);
       const phase = round && phasePlan(team,input.title,input.brief,round,history);
       const work = describeTeamWork(phase ? {...team,steps:phase.steps} : team, names,
-        phase ? {...input,brief:phase.brief,title:phase.title,mode:round?.phase === "production" ? "ordered" : input.mode} : input,
-        !!phase);
+        phase ? {...input,brief:phase.brief,title:phase.title,
+          mode:(round?.phase === "production" || (round?.startStep ?? 0) > 0) ? "ordered" : input.mode} : input,
+        !!phase, round?.startStep ?? 0);
       if (round && phase) {
         const count = phase.steps.length - phase.steps.findLastIndex(step=>!step.parallel);
         if (count > 1) round.deliveryCount = count;
@@ -243,7 +244,7 @@ export function registerProjectTeamRoutes(router: Router, db: Db) {
       const accepted = verdict.decision === "approve";
       const next = accepted
         ? decided.phase === "prototype" ? openRound("production",1) : null
-        : openRound(decided.phase,decided.number+1);
+        : openRound(decided.phase,decided.number+1,verdict.restartFromStep);
       if (next) {
         next.tasks = await batch.create(conn,{...run.team,id:run.teamId,revision:run.teamRevision},{
           title:run.title,brief:run.idea,mode:run.mode,teamId:run.teamId,revision:run.teamRevision,requestId:run.requestId,
@@ -253,7 +254,7 @@ export function registerProjectTeamRoutes(router: Router, db: Db) {
       await tx.update(projectTeamRuns).set({rounds:history,updatedAt:new Date()}).where(match);
       await batch.record(conn,run.id,accepted?"project_team.phase_approved":"project_team.phase_returned",{
         phase:decided.phase,number:decided.number,roundId:decided.id,evidence:decided.evidence,
-        nextRoundId:next?.id,taskIds:next?.tasks.map(t=>t.id),
+        nextRoundId:next?.id,...(next?.startStep ? {startStep:next.startStep} : {}),taskIds:next?.tasks.map(t=>t.id),
       });
       return next?.tasks ?? [];
     });

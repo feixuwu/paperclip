@@ -11,14 +11,16 @@ export const sessionCodec: AdapterSessionCodec = {
     const sessionId = readNonEmptyString(rec.sessionId) ?? readNonEmptyString(rec.conversationId);
     if (!sessionId) return null;
     const cwd = readNonEmptyString(rec.cwd);
-    return { sessionId, ...(cwd ? { cwd } : {}) };
+    const taskId = readNonEmptyString(rec.taskId);
+    return { sessionId, ...(cwd ? { cwd } : {}), ...(taskId ? { taskId } : {}) };
   },
   serialize(params: Record<string, unknown> | null) {
     if (!params) return null;
     const sessionId = readNonEmptyString(params.sessionId) ?? readNonEmptyString(params.conversationId);
     if (!sessionId) return null;
     const cwd = readNonEmptyString(params.cwd);
-    return { sessionId, ...(cwd ? { cwd } : {}) };
+    const taskId = readNonEmptyString(params.taskId);
+    return { sessionId, ...(cwd ? { cwd } : {}), ...(taskId ? { taskId } : {}) };
   },
   getDisplayId(params: Record<string, unknown> | null) {
     if (!params) return null;

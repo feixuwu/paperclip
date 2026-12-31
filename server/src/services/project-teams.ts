@@ -83,7 +83,7 @@ export interface TeamTask {
 }
 
 export function describeTeamWork(team: Pick<ProjectTeam,"name"|"purpose"|"revision"|"leadAgentId"|"members"|"steps">,
-  names: Map<string, string>, input: StartTeamWork, phased = false): TeamTask[] {
+  names: Map<string, string>, input: StartTeamWork, phased = false, stepOffset = 0): TeamTask[] {
   const members = team.members.map(m => {
     const name = names.get(m.agentId)!;
     const label = m.role === name ? name : `${m.role} · ${name}`;
@@ -94,7 +94,7 @@ export function describeTeamWork(team: Pick<ProjectTeam,"name"|"purpose"|"revisi
   const steps = team.steps.map((s, i) => {
     const rule = s.returnRule;
     const branch = rule ? ` ${rule.pass}后继续。若${rule.condition}，退给${names.get(rule.agentId)}处理后交回本步，最多 ${rule.maxReturns} 次。` : "";
-    return `${i + 1}. ${s.parallel ? "与上一项同时进行，" : ""}${s.title} · ${names.get(s.agentId)}：${s.instruction}${branch}`;
+    return `${stepOffset + i + 1}. ${s.parallel ? "与上一项同时进行，" : ""}${s.title} · ${names.get(s.agentId)}：${s.instruction}${branch}`;
   });
   const brief = [input.brief, `## ${team.name} · 第 ${team.revision} 版分工`, team.purpose, members.join("\n"),
     "## 本次流程", steps.join("\n")].filter(Boolean).join("\n\n");
@@ -129,7 +129,7 @@ export function describeTeamWork(team: Pick<ProjectTeam,"name"|"purpose"|"revisi
       plan.push({
         title:`${input.title} · ${s.title}`, needs:previous, agentId:rule.agentId,
         executionState:initialTeamReviewState(review), executionPolicy:{...policy},
-        description:[input.brief, `## ${team.name} · 第 ${team.revision} 版 · 第 ${i+1} 步（同一任务内往返）`,
+        description:[input.brief, `## ${team.name} · 第 ${team.revision} 版 · 第 ${stepOffset + i + 1} 步（同一任务内往返）`,
           `首次由${submitter}提交前置工作的实际版本、入口和必要材料给${reviewer}。不要重做前置工作。提交本任务复核（in_review），系统自动交接。`,
           `由${reviewer}独立判断。要求如下。\n${s.instruction}`,
           `若${rule.pass}，给出依据并通过复核（approve）。若${rule.condition}，用请求修改（request_changes），附事实、复现办法或建议，系统会退给${submitter}。不要把有问题的报告标为通过。`,
@@ -142,7 +142,7 @@ export function describeTeamWork(team: Pick<ProjectTeam,"name"|"purpose"|"revisi
     }
     plan.push({
       title: `${input.title} · ${s.title}`,
-      description: brief + `\n\n## 你只负责第 ${i + 1} 步：${s.title}\n${s.instruction}\n\n系统已经创建全部步骤。请先查看前置任务的交付结果，不要重复派单。完成后用通俗中文写明做了什么、依据和结果。需要人工批准时先发起确认并等待，不要提前完成。`
+      description: brief + `\n\n## 你只负责第 ${stepOffset + i + 1} 步：${s.title}\n${s.instruction}\n\n系统已经创建全部步骤。请先查看前置任务的交付结果，不要重复派单。完成后用通俗中文写明做了什么、依据和结果。需要人工批准时先发起确认并等待，不要提前完成。`
         + (coordinated && i === 0 && leadOpens ? "\n\n" + kickoff : ""),
       agentId: s.agentId, needs: previous,
     });

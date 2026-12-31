@@ -40,7 +40,9 @@ export function parseAntigravityJsonl(stdout: string): ParsedAntigravityResult {
   let model: string | null = null;
   let responseChunks: string[] = [];
   let finalResponse = "";
-  let usage: ParsedAntigravityUsage = { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 };
+  const stepUsageByIndex = new Map<number, ParsedAntigravityUsage>();
+  const unindexedStepUsage: ParsedAntigravityUsage[] = [];
+  let resultUsage: ParsedAntigravityUsage | null = null;
   let errorMessage: string | null = null;
   let isError = false;
   let resultJson: Record<string, unknown> | null = null;
@@ -73,7 +75,9 @@ export function parseAntigravityJsonl(stdout: string): ParsedAntigravityResult {
       }
       const stepUsage = readUsageObject(step.usage);
       if (stepUsage) {
-        usage = stepUsage;
+        const stepIndex = asNumber(step.step_index, -1);
+        if (stepIndex >= 0) stepUsageByIndex.set(stepIndex, stepUsage);
+        else unindexedStepUsage.push(stepUsage);
       }
       continue;
     }
@@ -92,10 +96,17 @@ export function parseAntigravityJsonl(stdout: string): ParsedAntigravityResult {
         isError = true;
       }
       const resUsage = readUsageObject(res.usage);
-      if (resUsage) usage = resUsage;
+      if (resUsage) resultUsage = resUsage;
     }
   }
 
+  const summedSteps: ParsedAntigravityUsage = { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 };
+  for (const item of [...stepUsageByIndex.values(), ...unindexedStepUsage]) {
+    summedSteps.inputTokens += item.inputTokens;
+    summedSteps.cachedInputTokens += item.cachedInputTokens;
+    summedSteps.outputTokens += item.outputTokens;
+  }
+  const usage = resultUsage ?? summedSteps;
   const summary = (finalResponse || responseChunks.join("")).trim();
   return {
     sessionId,

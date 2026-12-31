@@ -101,12 +101,14 @@ team and initiator. An agent or a board API key cannot make these decisions.
 
 When `ready` is true, send the current `round.id` as `roundId` and the returned
 `evidence` with the decision. Use `return` with nonempty feedback to repeat
-only the current phase. Use `approve` with feedback or an empty string to
-advance from prototype to production or to mark the finished product ready
-for release. The latter creates no tasks and never publishes the product.
-Every new round uses the team revision saved with the idea. Stale evidence,
-an already processed round or incomplete work returns 409. Read the latest
-delivery before retrying.
+only the current phase; optionally pass `restartFromStep` (a 0-based non-parallel
+step index within the current phase) for a directed iteration that keeps earlier
+steps' conclusions and starts directly from that step group. Use `approve` with
+feedback or an empty string to advance from prototype to production or to mark
+the finished product ready for release. The latter creates no tasks and never
+publishes the product. Every new round uses the team revision saved with the
+idea. Stale evidence, an already processed round or incomplete work returns 409.
+Read the latest delivery before retrying.
 
 ### List Projects
 

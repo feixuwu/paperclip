@@ -38,4 +38,38 @@ it("delivers the project, task brief and run identity to agy without inheriting 
   expect(options.env).not.toHaveProperty("PAPERCLIP_AGENT_JWT_SECRET");
   expect(args.join(" ")).toContain("Design the three-city campaign.");
   expect(JSON.stringify(onMeta.mock.calls)).not.toContain("run-only-test-value");
+  expect(options.timeoutSec).toBe(900);
+});
+
+it("scopes session resume to the same task even when sharing a project cwd, and honors explicit timeoutSec", async () => {
+  const cwd = path.resolve(os.tmpdir());
+  vi.mocked(runChildProcess).mockResolvedValue({
+    stdout: '{"event":"result","result":{"conversation_id":"conv-new","status":"SUCCESS","response":"ok"}}',
+    stderr: "", signal: null, exitCode: 0, timedOut: false,
+  });
+
+  // Different task sharing the same project cwd must NOT resume the prior conversation.
+  const isolated = await execute({
+    agent: { id: "agent", companyId: "company", name: "QA" },
+    runId: "run-2", authToken: "tok",
+    runtime: { sessionId: "conv-old", sessionParams: { sessionId: "conv-old", cwd, taskId: "task-1" } },
+    config: { cwd, timeoutSec: 0 }, onLog: vi.fn(),
+    context: { taskId: "task-2", paperclipWorkspace: { source: "project_primary", cwd } },
+  } as unknown as AdapterExecutionContext);
+  const [, , args1, opts1] = vi.mocked(runChildProcess).mock.calls[0]!;
+  expect(args1).not.toContain("--resume");
+  expect(opts1.timeoutSec).toBe(0);
+  expect(isolated.sessionParams).toEqual({ sessionId: "conv-new", cwd, taskId: "task-2" });
+
+  // Same task in the same cwd DOES resume its session.
+  await execute({
+    agent: { id: "agent", companyId: "company", name: "QA" },
+    runId: "run-3", authToken: "tok",
+    runtime: { sessionId: "conv-new", sessionParams: { sessionId: "conv-new", cwd, taskId: "task-2" } },
+    config: { cwd }, onLog: vi.fn(),
+    context: { taskId: "task-2", paperclipWorkspace: { source: "project_primary", cwd } },
+  } as unknown as AdapterExecutionContext);
+  const [, , args2] = vi.mocked(runChildProcess).mock.calls[1]!;
+  expect(args2).toContain("--resume");
+  expect(args2).toContain("conv-new");
 });

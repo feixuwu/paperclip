@@ -668,11 +668,17 @@ export function createPostgresRunDispatchAdapter(
       interactionResolvedAt !== null && !Number.isNaN(Date.parse(interactionResolvedAt));
     const isResolvedInteractionContinuation = isResolvedInteractionContinuationWakeContext(context);
 
+    const parsedExecutionState = issue ? parseIssueExecutionState(issue.executionState) : null;
+    const hasChangesRequestedExecutionStage =
+      parsedExecutionState?.status === "changes_requested" ||
+      readNonEmptyString(parseObject(context.executionStage).lastDecisionOutcome) === "changes_requested";
+
     const continuationParkApplies = Boolean(
       issue &&
         issue.status === "in_progress" &&
         !wakeCommentId &&
         !hasResolvedInteractionEvidence &&
+        !hasChangesRequestedExecutionStage &&
         (wakeReason === "issue_continuation_needed" || retryReason === "issue_continuation_needed"),
     );
     let continuationSummaryBody: string | null = null;
