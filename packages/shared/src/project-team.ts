@@ -5,6 +5,48 @@ import { z } from "zod";
 export const MAX_TEAM_RETURNS = 10;
 export const MAX_TEAM_MILESTONES = 8;
 export const MAX_TEAM_SSOT_PATHS = 12;
+export const MAX_TEAM_VERIFICATION_CHECKS = 8;
+
+export const teamStepWorkspaceModeSchema = z.enum(["inherit", "shared", "isolated"]);
+export type TeamStepWorkspaceMode = z.infer<typeof teamStepWorkspaceModeSchema>;
+
+export const teamVerificationCheckSchema = z.object({
+  name: z.string().trim().min(1).max(80),
+  command: z.string().trim().min(1).max(300).optional(),
+  criteria: z.string().trim().min(1).max(400),
+  required: z.boolean().optional(),
+}).strict();
+export type TeamVerificationCheck = z.infer<typeof teamVerificationCheckSchema>;
+
+export const teamDeliveryCheckResultSchema = z.object({
+  name: z.string().trim().min(1).max(80),
+  status: z.enum(["pass", "fail", "skip"]),
+  detail: z.string().trim().min(1).max(400).optional(),
+}).strict();
+export type TeamDeliveryCheckResult = z.infer<typeof teamDeliveryCheckResultSchema>;
+
+export const teamDeliverySummarySchema = z.object({
+  previewUrl: z.url({ protocol: /^https?$/ }).max(2048).optional(),
+  summary: z.string().trim().min(1).max(2000).optional(),
+  playtestGuide: z.string().trim().min(1).max(2000).optional(),
+  highlights: z.array(z.string().trim().min(1).max(240)).max(10).optional(),
+  checkResults: z.array(teamDeliveryCheckResultSchema).max(16).optional(),
+}).strict();
+export type TeamDeliverySummary = z.infer<typeof teamDeliverySummarySchema>;
+
+export function parseTeamDeliverySummary(body: string): TeamDeliverySummary | null {
+  const source = body.match(/```(?:json)?\s*([\s\S]+?)```/i)?.[1] ?? body;
+  let raw: unknown;
+  try { raw = JSON.parse(source.trim()); }
+  catch { return null; }
+  const parsed = teamDeliverySummarySchema.safeParse(raw);
+  if (!parsed.success) return null;
+  const data = parsed.data;
+  if (!data.previewUrl && !data.summary && !data.playtestGuide && !data.highlights?.length && !data.checkResults?.length) {
+    return null;
+  }
+  return data;
+}
 
 export const teamReturnAlternateTargetSchema = z.object({
   condition: z.string().trim().min(1).max(100),
@@ -58,6 +100,8 @@ const step = z.object({
   endsPrototype: z.literal(true).optional(),
   // Optional milestone acceptance gate after this stage group (e.g. 概念立项, 垂直切片).
   gateLabel: z.string().trim().min(1).max(40).optional(),
+  // Optional execution workspace policy for this step (e.g. isolated Git worktree for parallel coders/artists).
+  workspaceMode: teamStepWorkspaceModeSchema.optional(),
 }).strict();
 
 export const projectTeamSchema = z.object({
@@ -67,6 +111,7 @@ export const projectTeamSchema = z.object({
   members: z.array(member).min(1).max(50),
   steps: z.array(step).min(1).max(40),
   ssotPaths: z.array(ssotPath).max(MAX_TEAM_SSOT_PATHS).optional(),
+  verificationChecks: z.array(teamVerificationCheckSchema).max(MAX_TEAM_VERIFICATION_CHECKS).optional(),
 }).strict().superRefine((data, ctx) => {
   const fail = (message: string) => ctx.addIssue({ code: "custom", message });
   const members = new Map(data.members.map(m => [m.agentId, m]));
@@ -109,6 +154,16 @@ export const projectTeamSchema = z.object({
   }
   if (data.ssotPaths && new Set(data.ssotPaths).size !== data.ssotPaths.length) {
     ctx.addIssue({ code: "custom", path: ["ssotPaths"], message: "单一真相源路径不能重复。" });
+  }
+  if (data.verificationChecks) {
+    const seen = new Set<string>();
+    data.verificationChecks.forEach((check, idx) => {
+      if (seen.has(check.name)) {
+        ctx.addIssue({ code: "custom", path: ["verificationChecks", idx, "name"], message: "自动化门禁名称不能重复。" });
+      } else {
+        seen.add(check.name);
+      }
+    });
   }
   if (data.steps.some(s => !members.has(s.agentId))) fail("请为每一步选择团队内的执行人。");
   data.steps.forEach((s, i) => {
@@ -280,6 +335,8 @@ export interface TeamPhaseReview {
   phaseLabel?: string;
   phases?: TeamPhaseDefinition[];
   phaseSteps?: TeamPhaseStepSummary[];
+  verificationChecks?: TeamVerificationCheck[];
+  deliverySummary?: TeamDeliverySummary;
   files: TeamDeliveryFile[];
   evidence: string;
   ready: boolean;

@@ -5,8 +5,8 @@ import { eq } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import * as assignment from "../services/issue-assignment-wakeup.js";
 import {
-  activityLog, agents, companies, companyMemberships, createDb, environments, goals, issueRelations,
-  issues, projectAccessMembers, projectGoals, projects, projectTeams, projectWorkspaces,
+  activityLog, agents, companies, companyMemberships, createDb, documents, environments, goals,
+  issueDocuments, issueRelations, issues, projectAccessMembers, projectGoals, projects, projectTeams, projectWorkspaces,
 } from "@paperclipai/db";
 import {
   getEmbeddedPostgresTestSupport,
@@ -564,6 +564,78 @@ describeEmbeddedPostgres("project list archived route defaults", () => {
     expect(current.status).toBe("in_review");
     expect(current.assigneeAgentId).toBeNull();
     expect(current.assigneeUserId).toBe("user-1");
+  });
+
+  it("injects verificationChecks, handles isolated workspace mode gracefully, and extracts structured team-delivery summaries", async () => {
+    const { companyId, activeProjectId: projectId } = await seed();
+    const app = createApp(db, boardActor(companyId));
+    const [lead, coder] = await db.insert(agents).values([{ companyId, name: "Producer" }, { companyId, name: "Coder" }]).returning();
+    const base = "/api/companies/" + companyId;
+    const team = {
+      name: "Engineering studio",
+      purpose: "Automated CI gates and worktree isolation",
+      leadAgentId: lead.id,
+      verificationChecks: [
+        { name: "无头构建", command: "pnpm build", criteria: "退出码 0 且无缺资源", required: true },
+        { name: "美术资产规范", criteria: "面数与贴图尺寸达标", required: true },
+      ],
+      members: [lead, coder].map(a => ({ agentId: a.id, role: a.name, responsibility: "", managerId: a === lead ? null : lead.id })),
+      steps: [
+        { title: "并行实现玩法", agentId: coder.id, instruction: "在独立分支实现核心玩法", parallel: false, workspaceMode: "isolated", endsPrototype: true },
+        { title: "正式版本交付", agentId: lead.id, instruction: "打包发布候选", parallel: false },
+      ],
+    };
+    // Reject duplicate verificationCheck names.
+    await request(app).post(base + "/project-teams").send({
+      ...team,
+      verificationChecks: [team.verificationChecks[0], { ...team.verificationChecks[0] }],
+    }).expect(400);
+
+    const { body: saved } = await request(app).post(base + "/project-teams").send(team).expect(201);
+    expect(saved.verificationChecks).toHaveLength(2);
+    await request(app).patch("/api/projects/" + projectId).send({ teamId: saved.id }).expect(200);
+    vi.spyOn(assignment, "queueIssueAssignmentWakeup").mockImplementation(() => undefined);
+
+    // Without a bound project workspace, isolated workspace mode falls back cleanly with a warning.
+    const root = base + "/projects/" + projectId + "/team-work";
+    const { body: launched } = await request(app).post(root).send({
+      teamId: saved.id, revision: 1, requestId: randomUUID(), mode: "ordered", title: "Vertical Slice", brief: "Ship VS",
+    }).expect(201);
+    expect(launched.warnings.some((w: string) => w.includes("独立工作区"))).toBe(true);
+    const [task] = await db.select().from(issues).where(eq(issues.id, launched.tasks[0].id));
+    expect(task.description).toContain("自动化构建与验收门禁（红线）");
+    expect(task.description).toContain("pnpm build");
+    expect(task.description).toContain("Git Worktree");
+
+    // Attach a structured team-delivery document to the delivery task and complete it.
+    const deliveryDocBody = JSON.stringify({
+      previewUrl: "http://127.0.0.1:4173/demo",
+      summary: "完成了垂直切片核心战斗与资源加载。",
+      playtestGuide: "点击开始游戏，按 WASD 移动，鼠标左键攻击，体验第一关 Boss 战。",
+      highlights: ["战斗帧率稳定 60fps", "新增 3 套骨骼动作与受击音效"],
+      checkResults: [
+        { name: "无头构建", status: "pass", detail: "pnpm build exit 0 (12.4s)" },
+        { name: "美术资产规范", status: "pass", detail: "全部模型 < 8k 三角面" },
+      ],
+    });
+    const [doc] = await db.insert(documents).values({
+      companyId, title: "Team Delivery", format: "markdown", latestBody: deliveryDocBody,
+    }).returning();
+    await db.insert(issueDocuments).values({
+      companyId, issueId: task.id, documentId: doc!.id, key: "team-delivery",
+    });
+    await db.update(issues).set({ status: "done", completedAt: new Date() }).where(eq(issues.id, task.id));
+
+    const [review] = (await request(app).get(root + "/reviews").expect(200)).body;
+    expect(review.ready).toBe(true);
+    expect(review.round.previewUrl).toBe("http://127.0.0.1:4173/demo");
+    expect(review.verificationChecks).toHaveLength(2);
+    expect(review.deliverySummary).toMatchObject({
+      previewUrl: "http://127.0.0.1:4173/demo",
+      summary: "完成了垂直切片核心战斗与资源加载。",
+      highlights: ["战斗帧率稳定 60fps", "新增 3 套骨骼动作与受击音效"],
+    });
+    expect(review.deliverySummary.checkResults).toHaveLength(2);
   });
 
   it("brings a complete earlier prototype into review without restarting it or treating delivery as approval", async () => {

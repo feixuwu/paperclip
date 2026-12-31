@@ -5,8 +5,8 @@ import {
   issues, issueThreadInteractions, projectTeamRuns, projectTeams, type Db,
 } from "@paperclipai/db";
 import {
-  teamPhases, type ProjectTeam, type ProjectTeamDraft, type StartTeamWork,
-  type TeamPhaseDefinition, type TeamPhaseReview, type TeamPhaseRound, type TeamPhaseStepSummary,
+  parseTeamDeliverySummary, teamPhases, type ProjectTeam, type ProjectTeamDraft, type StartTeamWork,
+  type TeamDeliverySummary, type TeamPhaseDefinition, type TeamPhaseReview, type TeamPhaseRound, type TeamPhaseStepSummary,
 } from "@paperclipai/shared";
 import { conflict, notFound, unprocessable } from "../errors.js";
 
@@ -106,7 +106,7 @@ export function phasePlan(team: ProjectTeamDraft, title: string, idea: string,
     ...approvedNotes,
     last?.decision === "return" && `用户退回了上一轮 ${link(last)}。本轮必须针对以下意见重做：\n${last.feedback}`,
     retainedContext,
-    "新文件请单独存放，保留以往各版和验收依据。最后一步请在本任务附上可以检查的交付文件、版本说明和体验方法。不要替用户验收，也不要重复创建验收任务。团队内部的返修、复测按已有授权自行处理，仍需遵守必要的审批与预算限制。",
+    "新文件请单独存放，保留以往各版和验收依据。最后一步请在本任务附上可以检查的交付文件、版本说明和体验方法；也可写入键为 `team-delivery` 的 JSON 文档（含 `previewUrl`、`summary`、`playtestGuide`、`highlights`、`checkResults`）以便验收页直接展示试玩入口与门禁结果。不要替用户验收，也不要重复创建验收任务。团队内部的返修、复测按已有授权自行处理，仍需遵守必要的审批与预算限制。",
   ].filter(Boolean).join("\n\n");
   return {steps,brief,phase:phaseDef,title:`${title} · ${stage}第 ${round.number} 轮`};
 }
@@ -170,7 +170,10 @@ export async function inspectReviews(db: Db, scope: ReviewScope, runs: ReviewDat
     .from(issueAttachments).innerJoin(assets,and(eq(assets.id,issueAttachments.assetId),eq(assets.companyId,companyId)))
     .where(and(eq(issueAttachments.companyId,companyId),inArray(issueAttachments.issueId,deliveries)))
     .orderBy(issueAttachments.id);
-  const docQuery = db.select({issueId:issueDocuments.issueId,id:documents.id,version:documents.latestRevisionId})
+  const docQuery = db.select({
+    issueId:issueDocuments.issueId,id:documents.id,version:documents.latestRevisionId,
+    key:issueDocuments.key,body:documents.latestBody,
+  })
     .from(issueDocuments).innerJoin(documents,and(eq(documents.id,issueDocuments.documentId),eq(documents.companyId,companyId)))
     .where(and(eq(issueDocuments.companyId,companyId),inArray(issueDocuments.issueId,deliveries))).orderBy(documents.id);
   const files = await (lock ? fileQuery.for("share") : fileQuery);
@@ -184,7 +187,8 @@ export async function inspectReviews(db: Db, scope: ReviewScope, runs: ReviewDat
       eq(issueThreadInteractions.status,"pending")));
   const waits = new Set([...approvalsPending,...pending].map(row=>row.id));
   const outputs = groupOutputs(files);
-  const revisions = groupOutputs(docs);
+  const revisions = groupOutputs(docs.map(({ issueId, id, version }) => ({ issueId, id, version })));
+  const deliveryDocs = groupOutputs(docs.filter(d => d.key === "team-delivery"));
   return runs.map(run=>{
     const round = run.rounds.at(-1)!;
     const phases = teamPhases(run.team);
@@ -196,17 +200,30 @@ export async function inspectReviews(db: Db, scope: ReviewScope, runs: ReviewDat
       latestTeamRevision && livePhases.length >= 2 && (!phaseDef || livePhases[phaseDef.index]),
     );
     const delivery = deliveryIds(round);
+    let deliverySummary: TeamDeliverySummary | undefined;
+    for (const id of [...delivery].reverse()) {
+      const candidate = deliveryDocs.get(id)?.at(-1);
+      if (!candidate) continue;
+      const parsed = parseTeamDeliverySummary(candidate.body);
+      if (parsed) { deliverySummary = parsed; break; }
+    }
     const batch = round.tasks.map(t=>byId.get(t.id));
     const missing = batch.some(t=>!t);
     const completed = batch.filter(t=>t?.status==="done" && !t.live && !waits.has(t.id) &&
       (!t.state?.teamReview || t.state.status==="completed")).length;
     const attachments = delivery.flatMap(id=>outputs.get(id) ?? []).map(f=>({id:f.id,name:f.name ?? "交付文件",sha256:f.sha256}));
     const evidence = createHash("sha256").update(JSON.stringify([round.id,batch,attachments,delivery.map(id=>revisions.get(id))])).digest("hex");
+    const resolvedRound = !round.previewUrl && deliverySummary?.previewUrl
+      ? { ...round, previewUrl: deliverySummary.previewUrl }
+      : round;
     return {
       id:run.id,title:run.title,idea:run.idea,teamRevision:run.teamRevision,
       ...(latestTeamRevision ? {latestTeamRevision,canUpgradeTeamRevision} : {}),
-      round,history:run.rounds.slice(0,-1),
+      round: resolvedRound,
+      history:run.rounds.slice(0,-1),
       ...(phaseDef ? {phaseIndex:phaseDef.index,phaseLabel:phaseDef.label,phases,phaseSteps:summarizePhaseSteps(run.team,phaseDef)} : {}),
+      ...(run.team.verificationChecks?.length ? { verificationChecks: run.team.verificationChecks } : {}),
+      ...(deliverySummary ? { deliverySummary } : {}),
       files:round.files ?? attachments,
       completed,missing,ready:!round.decision && !missing && completed===round.tasks.length,evidence,
     };

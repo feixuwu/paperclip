@@ -1,0 +1,1 @@
+ALTER TABLE "project_teams" ADD COLUMN "verification_checks" jsonb DEFAULT '[]'::jsonb NOT NULL;

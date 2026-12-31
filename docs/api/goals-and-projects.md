@@ -95,7 +95,12 @@ is one greater than `maxReturns`.
 
 Teams may also set `ssotPaths` (up to 12 repository-relative file paths such as
 `docs/GDD.md`) so launched briefs instruct agents to maintain those canonical
-files in place and keep scratch artifacts under `.paperclip-tmp/`.
+files in place and keep scratch artifacts under `.paperclip-tmp/`, and
+`verificationChecks` (up to 8 `{ name, command?, criteria, required? }` gates)
+so tasks include explicit automated build, asset compliance, and smoke redlines.
+Each step may additionally set `workspaceMode` (`inherit` | `shared` | `isolated`)
+to request an isolated Git worktree execution workspace for parallel coding or
+asset steps (falling back with a warning if the project has no bound workspace).
 
 #### Human review of milestones, prototypes and finished products
 
@@ -104,6 +109,10 @@ gates such as `概念立项`, `垂直切片`, up to 8 total) on the final step o
 complete stage groups, with at least one group remaining after each gate. Both
 modes create tasks only for the current phase. The initiator supplies the idea
 as the launch brief.
+The final delivery step of a phase may attach a `team-delivery` issue document
+containing JSON (`previewUrl`, `summary`, `playtestGuide`, `highlights`,
+`checkResults`) so `GET .../team-work/reviews` surfaces the preview link,
+playtest guide, and automated check results directly in the acceptance UI.
 An existing completed launch can enter prototype review without new tasks
 by reusing its request ID and adding `existingPrototype` with the final
 `taskId` and an optional HTTP(S) `previewUrl`. This requires the same project,

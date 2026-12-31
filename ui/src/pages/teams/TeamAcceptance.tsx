@@ -1,6 +1,6 @@
 import { Fragment, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowRight, Check, Download, FileText, Flag, Gamepad2, Lightbulb, Play, RotateCcw } from "lucide-react";
+import { ArrowRight, Check, CheckCircle2, Download, FileText, Flag, Gamepad2, Lightbulb, Play, RotateCcw, ShieldAlert, ShieldCheck } from "lucide-react";
 import type { Project, TeamPhaseDecision, TeamPhaseDefinition, TeamPhaseReview, TeamPhaseRound } from "@paperclipai/shared";
 import { authApi } from "@/api/auth";
 import { describeError } from "@/api/errors";
@@ -107,6 +107,7 @@ function ReviewActions({review,project,close}:{
       <div className="flex min-h-0 flex-col gap-4 overflow-y-auto px-1 text-sm">
         <p className="leading-relaxed wrap-anywhere">{review.title} · {stageLabel(round)}</p>
         <Deliverables review={review}/>
+        <DeliveryChecklist review={review}/>
         <label className="grid gap-2 font-medium">你的意见（退回时必填）
           <Textarea aria-label="验收意见" autoFocus className="min-h-28 font-normal leading-relaxed"
             value={feedback} disabled={busy} maxLength={6000} onChange={e=>setFeedback(e.target.value)}
@@ -167,6 +168,11 @@ function ReviewActions({review,project,close}:{
             ? "通过后会记为可以发布。系统不会自动上传或对外发布。"
             : `通过后，团队才会进入${nextLabel}。后续节点仍需你亲自验收。`}</p>
         </div>
+        {review.deliverySummary?.checkResults?.some(r => r.status === "fail") && (
+          <p role="alert" className="rounded-lg border border-destructive/40 bg-destructive/10 p-2.5 text-xs text-destructive">
+            本轮存在未通过的自动化门禁，请核对上方失败项并确认风险后再决定是否放行。
+          </p>
+        )}
         {decision.error && <p role="alert" className="text-destructive">{describeError(decision.error).body}</p>}
         {stale && <div role="alert" className="space-y-2">
           <p>交付材料有更新，请重新查看。你写的意见已保留。</p>
@@ -191,10 +197,15 @@ function ReviewActions({review,project,close}:{
 
 function Deliverables({review}:{review:TeamPhaseReview}) {
   const {round,files} = review;
-  const main = files.find(f=>/\.html?$/i.test(f.name)) ?? files[0];
+  const htmlFile = files.find(f=>/\.html?$/i.test(f.name));
+  const mediaFile = files.find(f=>/\.(mp4|webm|png|jpe?g|webp|gif)$/i.test(f.name));
+  const main = htmlFile ?? files[0];
   return <div className="flex flex-wrap items-center gap-2">
     {round.previewUrl && <Button size="sm" variant="outline" asChild>
       <a href={round.previewUrl} target="_blank" rel="noopener noreferrer"><Play/>打开试玩</a>
+    </Button>}
+    {mediaFile && <Button size="sm" variant="outline" asChild>
+      <a href={`/api/attachments/${mediaFile.id}/content`} target="_blank" rel="noopener noreferrer"><Play/>查看演示</a>
     </Button>}
     {main && <Button size="sm" variant="outline" asChild>
       <a href={`/api/attachments/${main.id}/content?download=1`} title={main.name} download><Download/>下载{round.phase==="prototype"?"原型":"交付文件"}</a>
@@ -205,6 +216,63 @@ function Deliverables({review}:{review:TeamPhaseReview}) {
         href={`/api/attachments/${file.id}/content?download=1`}>{file.name}</a>)}
     </details>}
   </div>;
+}
+
+function DeliveryChecklist({review}:{review:TeamPhaseReview}) {
+  const summary = review.deliverySummary;
+  const checks = review.verificationChecks ?? [];
+  if (!summary && !checks.length) return null;
+  const resultsByName = new Map((summary?.checkResults ?? []).map(r => [r.name, r]));
+  const extraResults = (summary?.checkResults ?? []).filter(r => !checks.some(c => c.name === r.name));
+  const statusBadge = (status?: "pass" | "fail" | "skip") => {
+    if (status === "pass") return <span className="inline-flex items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-[11px] font-medium text-(--status-task-icon-done)"><CheckCircle2 className="size-3"/>通过</span>;
+    if (status === "fail") return <span className="inline-flex items-center gap-1 rounded bg-destructive/10 px-1.5 py-0.5 text-[11px] font-medium text-destructive"><ShieldAlert className="size-3"/>未通过</span>;
+    if (status === "skip") return <span className="inline-flex items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">已跳过</span>;
+    return <span className="inline-flex items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">待核对</span>;
+  };
+  return <section aria-label="交付摘要与门禁核对" className="space-y-2.5 rounded-lg border bg-muted/30 p-3 text-xs leading-relaxed">
+    {summary?.summary && <p className="text-sm leading-relaxed text-foreground wrap-anywhere">{summary.summary}</p>}
+    {!!summary?.highlights?.length && (
+      <ul className="list-disc space-y-1 pl-4 text-muted-foreground">
+        {summary.highlights.map((item, i) => <li key={i} className="wrap-anywhere">{item}</li>)}
+      </ul>
+    )}
+    {summary?.playtestGuide && (
+      <div className="rounded-md bg-card p-2.5">
+        <strong className="mb-1 block font-medium text-foreground">快速试玩指引</strong>
+        <p className="whitespace-pre-line text-muted-foreground wrap-anywhere">{summary.playtestGuide}</p>
+      </div>
+    )}
+    {(checks.length > 0 || extraResults.length > 0) && (
+      <div className="space-y-1.5">
+        <strong className="flex items-center gap-1.5 font-medium text-foreground">
+          <ShieldCheck className="size-3.5"/>自动化门禁与自检结果
+        </strong>
+        <ul className="space-y-1">
+          {checks.map(check => {
+            const res = resultsByName.get(check.name);
+            return <li key={check.name} className="flex flex-wrap items-start justify-between gap-2 rounded bg-card px-2 py-1.5">
+              <span className="min-w-0 flex-1 wrap-anywhere">
+                <strong className="font-medium text-foreground">{check.name}</strong>
+                {check.required === false && <span className="ml-1 text-muted-foreground">（建议）</span>}
+                <span className="block text-muted-foreground">{res?.detail ?? check.criteria}</span>
+              </span>
+              {statusBadge(res?.status)}
+            </li>;
+          })}
+          {extraResults.map(res => (
+            <li key={res.name} className="flex flex-wrap items-start justify-between gap-2 rounded bg-card px-2 py-1.5">
+              <span className="min-w-0 flex-1 wrap-anywhere">
+                <strong className="font-medium text-foreground">{res.name}</strong>
+                {res.detail && <span className="block text-muted-foreground">{res.detail}</span>}
+              </span>
+              {statusBadge(res.status)}
+            </li>
+          ))}
+        </ul>
+      </div>
+    )}
+  </section>;
 }
 
 export function TeamAcceptance({project}:{project:Project}) {
@@ -263,6 +331,7 @@ export function TeamAcceptance({project}:{project:Project}) {
     {last?.feedback && !accepted && <p className="line-clamp-2 text-sm leading-relaxed wrap-anywhere">
       {last.decision==="return"?"上次退回意见":`${phaseName(last)}验收意见`} · {last.feedback}
     </p>}
+    {(ready || accepted) && <DeliveryChecklist review={review}/>}
     <details className="text-sm">
       <summary className="w-fit cursor-pointer text-muted-foreground">创意与验收记录{history.length>0 && `（${history.length+(accepted?1:0)}）`}</summary>
       <div className="mt-3 space-y-3">

@@ -230,4 +230,39 @@ describe("visual team workspace", () => {
     ]);
     expect(draft.ssotPaths).toEqual(["docs/GDD.md", "docs/ARCHITECTURE.md"]);
   });
+
+  it("configures step isolated worktree mode and team verificationChecks gates", async () => {
+    const update = vi.spyOn(projectTeamsApi, "update").mockImplementation(async (_company, current, draft) => ({ ...current, ...draft, revision: 4 }));
+    render(editor({ ...firstFocus(team), step: 0 }));
+
+    // Enable isolated Git worktree mode on step 0.
+    const wsSelect = detail().querySelector<HTMLSelectElement>('[aria-label="工作区隔离"]')!;
+    act(() => {
+      wsSelect.value = "isolated";
+      wsSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(card(0).textContent).toContain("Worktree");
+
+    // Add and customize a verificationChecks gate in Team Settings.
+    click(button("团队设置"));
+    click(button("添加门禁"));
+    const checkName = detail().querySelector<HTMLInputElement>('[aria-label="门禁 1 名称"]')!;
+    const checkCmd = detail().querySelector<HTMLInputElement>('[aria-label="门禁 1 命令"]')!;
+    const checkCriteria = detail().querySelector<HTMLInputElement>('[aria-label="门禁 1 标准"]')!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(checkName, "无头构建检查");
+      checkName.dispatchEvent(new Event("input", { bubbles: true }));
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(checkCmd, "pnpm build");
+      checkCmd.dispatchEvent(new Event("input", { bubbles: true }));
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(checkCriteria, "退出码为 0");
+      checkCriteria.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+
+    await act(async () => button("保存新版本").click());
+    const draft = update.mock.calls[0][2];
+    expect(draft.steps[0].workspaceMode).toBe("isolated");
+    expect(draft.verificationChecks).toEqual([
+      { name: "无头构建检查", command: "pnpm build", criteria: "退出码为 0", required: true },
+    ]);
+  });
 });

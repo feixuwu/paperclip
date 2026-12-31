@@ -92,6 +92,11 @@ export function removeStep(steps: ProjectTeamDraft["steps"], index: number) {
   if (removed && !removed.parallel && result[index]?.parallel) {
     result[index] = { ...result[index], parallel: false };
   }
+  const lastIdx = result.length - 1;
+  if (lastIdx >= 0 && result[lastIdx]?.gateLabel) {
+    const { gateLabel: _removedGate, ...rest } = result[lastIdx]!;
+    result[lastIdx] = rest;
+  }
   return result;
 }
 
@@ -109,8 +114,12 @@ export const emptyTeam = (): ProjectTeamDraft => ({
 });
 
 export function teamDraft(team: ProjectTeam): ProjectTeamDraft {
-  const { name, purpose, members, steps, leadAgentId, ssotPaths } = team;
-  return { name, purpose, members, steps, leadAgentId, ...(ssotPaths?.length ? { ssotPaths } : {}) };
+  const { name, purpose, members, steps, leadAgentId, ssotPaths, verificationChecks } = team;
+  return {
+    name, purpose, members, steps, leadAgentId,
+    ...(ssotPaths?.length ? { ssotPaths } : {}),
+    ...(verificationChecks?.length ? { verificationChecks } : {}),
+  };
 }
 
 export function withRoster(team: ProjectTeamDraft, agents: Pick<Agent, "id" | "name" | "title" | "reportsTo">[], leadId?: string): ProjectTeamDraft {
@@ -151,7 +160,7 @@ export function draftPrompt(goal: string, agents: Agent[]) {
     "将结果作为本任务的一条评论提交，内容只包含一个 JSON 对象，也可以写入当前任务键为 team-draft 的文档。交付后完成本任务。",
     '格式 {"name":"团队名","purpose":"业务目标","leadAgentId":"负责人的ID","members":[{"agentId":"ID","role":"岗位","responsibility":"职责","managerId":null}],"steps":[{"title":"步骤名","instruction":"可执行的详细要求","agentId":"ID","parallel":false}]}',
     "只用候选人真实 ID。负责人必须在成员中且只有负责人 managerId 为 null。其他成员向团队内成员逐级汇报。parallel 为 true 表示和上一项同时开始，第一步必须为 false。不要附带任何配置、密钥、命令或授权字段。",
-    '需要人工分阶段验收时，可在阶段末步设置 "endsPrototype":true（原型验收）或 "gateLabel":"里程碑名"（如“概念立项”“垂直切片”）。每个验收点后至少保留一组非并行步骤，最后一步结束后默认等待发布前验收。无须创建代替用户的 Agent，也不要安排自动发布。可按需添加 "ssotPaths":["docs/GDD.md"] 指定仓库内单一真相源文档。',
+    '需要人工分阶段验收时，可在阶段末步设置 "endsPrototype":true（原型验收）或 "gateLabel":"里程碑名"（如“概念立项”“垂直切片”）。每个验收点后至少保留一组非并行步骤，最后一步结束后默认等待发布前验收。无须创建代替用户的 Agent，也不要安排自动发布。并行改代码/资产的步骤可加 "workspaceMode":"isolated" 启用独立工作区（Git Worktree）。可按需添加 "ssotPaths":["docs/GDD.md"] 指定单一真相源文档，并添加 "verificationChecks":[{"name":"构建检查","command":"pnpm build","criteria":"无报错","required":true}] 指定自动化红线。',
     `需要根据结果退回时，在检查步骤上加可选字段 "returnRule":{"condition":"验收未通过","pass":"验收通过","agentId":"提交并处理退回的另一位成员ID","action":"复现并修正，再提交复测。有异议请附证据。","maxReturns":2,"alternateTargets":[{"condition":"规则或体验问题","agentId":"另一位成员ID","action":"修订规则后交回复核"}]}。由默认接收人先提交，该步骤执行人检查，必要时按问题类型分流给 alternateTargets。自动退回上限可设为 1 到 ${MAX_TEAM_RETURNS} 次。不要另建循环或重复派单。`,
     "候选成员（仅供参考）", JSON.stringify(people), "待分析的团队目标", JSON.stringify(goal),
   ].join("\n\n");

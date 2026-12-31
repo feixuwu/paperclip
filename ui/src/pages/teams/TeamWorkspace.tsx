@@ -3,7 +3,10 @@ import {
   ArrowDown, ArrowRight, ArrowUp, Check, ChevronRight, Crown, GitFork, Info,
   Network, Pencil, Plus, Settings2, Trash2, Undo2, UserPlus, Users, Workflow,
 } from "lucide-react";
-import { hasTeamPhases, prototypeEnd, teamPhases, type Agent, type ProjectTeamDraft } from "@paperclipai/shared";
+import {
+  hasTeamPhases, MAX_TEAM_VERIFICATION_CHECKS, prototypeEnd, teamPhases,
+  type Agent, type ProjectTeamDraft, type TeamStepWorkspaceMode, type TeamVerificationCheck,
+} from "@paperclipai/shared";
 import { AgentAvatar } from "@/components/AgentAvatar";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -122,6 +125,18 @@ function Overview({team, roster, groups, onMember, onStep, onBranch}: {
       <h4 className="text-xs font-medium text-muted-foreground">单一真相源（SSOT）</h4>
       <ul className="space-y-1 font-mono text-xs text-muted-foreground">
         {team.ssotPaths.map(path => <li key={path} className="wrap-anywhere">{path}</li>)}
+      </ul>
+    </section>}
+    {!!team.verificationChecks?.length && <section className="flex flex-col gap-1.5 border-t pt-3">
+      <h4 className="text-xs font-medium text-muted-foreground">自动化构建与验收门禁 · {team.verificationChecks.length} 项</h4>
+      <ul className="space-y-1.5 text-xs text-muted-foreground">
+        {team.verificationChecks.map(check => (
+          <li key={check.name} className="rounded-md bg-muted/50 p-2 wrap-anywhere">
+            <span className="font-medium text-foreground">[{check.required === false ? "建议" : "必过"}] {check.name}</span>
+            {check.command && <code className="ml-1.5 rounded bg-muted px-1 py-0.5 font-mono text-[11px]">{check.command}</code>}
+            <span className="mt-0.5 block">{check.criteria}</span>
+          </li>
+        ))}
       </ul>
     </section>}
     {groups.length > 1 && <div className="border-t pt-3">
@@ -278,15 +293,39 @@ function StepDetails({ team, roster, groups, index, onStep, onMember, change, in
         <Textarea rows={4} className="max-h-60 min-h-28 font-normal leading-relaxed" value={step.instruction} maxLength={2400}
           placeholder="要参考什么、做哪些事、交给下一步什么结果？" onChange={e => update({instruction:e.target.value},"instruction")}/>
       </label>
-      {!step.endsPrototype && Boolean(next) && groups[stage].at(-1) === index && (
+      {((!step.endsPrototype && Boolean(next) && groups[stage].at(-1) === index) || Boolean(step.gateLabel)) && (
         <label className={labelStyle}>里程碑验收点（选填）
           <Input value={step.gateLabel ?? ""} maxLength={40} placeholder="留空表示直接继续，例如：概念立项 / 垂直切片"
             onChange={e => change(setStepGateLabel(team.steps, index, e.target.value), index, "gateLabel")}/>
-          <span className="text-xs font-normal text-muted-foreground">填写后，本组结束时会暂停等待发起人验收，通过后再进入下一阶段。</span>
+          <span className="text-xs font-normal text-muted-foreground">
+            {!next || groups[stage].at(-1) !== index
+              ? "当前位置不能设置验收点，请清空名称或在其后补充下一步骤。"
+              : "填写后，本组结束时会暂停等待发起人验收，通过后再进入下一阶段。"}
+          </span>
         </label>
       )}
+      <label className={labelStyle}>工作区隔离（选填）
+        <NativeSelect className={selectStyle} aria-label="工作区隔离" value={step.workspaceMode ?? "inherit"}
+          onChange={e => {
+            const mode = e.target.value as TeamStepWorkspaceMode;
+            const { workspaceMode: _old, ...rest } = step;
+            change(team.steps.map((s, i) => i === index ? (mode === "inherit" ? rest : { ...rest, workspaceMode: mode }) : s), index);
+          }}>
+          <option value="inherit">默认（继承项目设置）</option>
+          <option value="isolated">独立工作区（Git Worktree，推荐并行开发）</option>
+          <option value="shared">共享工作区</option>
+        </NativeSelect>
+        {peers.length > 0 && step.workspaceMode !== "isolated" && (
+          <span className="text-xs font-normal text-muted-foreground">
+            提示：本步骤与其他步骤并行。若同时修改同一代码仓库，建议设为「独立工作区（Git Worktree）」或改为串行，避免文件覆盖冲突。
+          </span>
+        )}
+      </label>
     </> : <>
       <h3 className="text-lg font-semibold leading-snug wrap-anywhere">{step.title}</h3>
+      {step.workspaceMode === "isolated" && (
+        <p className="w-fit rounded bg-muted px-2 py-0.5 font-mono text-xs text-muted-foreground">独立工作区 · Git Worktree</p>
+      )}
       <p className={noteStyle}>{step.instruction}</p>
     </>}
     {member && <button type="button" onClick={() => onMember(step.agentId)}
@@ -589,6 +628,66 @@ export function TeamWorkspace({team, agents, focus, onFocus, onChange, onEdit}: 
                 }}/>
               <span className="text-xs font-normal text-muted-foreground">发起工作时会自动要求团队维护这些权威文档，并把临时产物放入 .paperclip-tmp/。</span>
             </label>
+            <section className="flex flex-col gap-2 border-t pt-3">
+              <div className="flex items-center justify-between gap-2">
+                <h4 className="font-medium">自动化构建与验收门禁（选填）</h4>
+                {(team.verificationChecks?.length ?? 0) < MAX_TEAM_VERIFICATION_CHECKS && (
+                  <Button type="button" size="sm" variant="outline" onClick={() => {
+                    const checks: TeamVerificationCheck[] = [
+                      ...(team.verificationChecks ?? []),
+                      { name: `构建检查 ${(team.verificationChecks?.length ?? 0) + 1}`, command: "pnpm build", criteria: "无编译错误且主流程可运行", required: true },
+                    ];
+                    onChange({ ...team, verificationChecks: checks }, focus);
+                  }}><Plus className="size-3.5"/>添加门禁</Button>
+                )}
+              </div>
+              <p className="text-xs leading-relaxed text-muted-foreground">定义团队在提交复核与阶段交付前必须验证的构建、静态检查、资产规范或性能红线。</p>
+              {(team.verificationChecks ?? []).map((check, checkIdx) => {
+                const updateCheck = (patch: Partial<TeamVerificationCheck>, field?: string) => {
+                  const next = (team.verificationChecks ?? []).map((item, i) => {
+                    if (i !== checkIdx) return item;
+                    const merged = { ...item, ...patch };
+                    if (merged.command !== undefined && !merged.command.trim()) {
+                      const { command: _empty, ...withoutCmd } = merged;
+                      return withoutCmd;
+                    }
+                    return merged;
+                  });
+                  onChange({ ...team, verificationChecks: next }, focus, field);
+                };
+                const removeCheck = () => {
+                  const next = (team.verificationChecks ?? []).filter((_, i) => i !== checkIdx);
+                  const { verificationChecks: _old, ...rest } = team;
+                  onChange(next.length ? { ...rest, verificationChecks: next } : rest, focus);
+                };
+                return <div key={checkIdx} className="flex flex-col gap-2 rounded-lg border bg-muted/30 p-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-muted-foreground">门禁 {checkIdx + 1}</span>
+                    <Button type="button" variant="ghost" size="sm" className="h-6 px-2 text-xs text-destructive" onClick={removeCheck}>移除</Button>
+                  </div>
+                  <label className="grid gap-1 text-xs font-medium">名称
+                    <Input aria-label={`门禁 ${checkIdx + 1} 名称`} value={check.name} maxLength={80}
+                      placeholder="例如：无头构建 / 美术资产规范"
+                      onChange={e => updateCheck({ name: e.target.value }, `check-${checkIdx}-name`)}/>
+                  </label>
+                  <label className="grid gap-1 text-xs font-medium">检查命令（选填）
+                    <Input aria-label={`门禁 ${checkIdx + 1} 命令`} className="font-mono text-xs" value={check.command ?? ""} maxLength={300}
+                      placeholder="例如：pnpm build 或 scripts/check-assets.mjs"
+                      onChange={e => updateCheck({ command: e.target.value }, `check-${checkIdx}-command`)}/>
+                  </label>
+                  <label className="grid gap-1 text-xs font-medium">通过标准
+                    <Input aria-label={`门禁 ${checkIdx + 1} 标准`} value={check.criteria} maxLength={400}
+                      placeholder="例如：退出码 0，无控制台错误，帧率 ≥ 60fps"
+                      onChange={e => updateCheck({ criteria: e.target.value }, `check-${checkIdx}-criteria`)}/>
+                  </label>
+                  <label className="flex items-center gap-2 text-xs font-normal text-muted-foreground">
+                    <input type="checkbox" checked={check.required !== false}
+                      onChange={e => updateCheck({ required: e.target.checked })}/>
+                    <span>设为必过红线（未通过不得放行）</span>
+                  </label>
+                </div>;
+              })}
+            </section>
             {settings}
         </> : panel === "add" ? picker :
           view === "flow" ? <StepDetails {...graph} index={step} groups={groups} onStep={onStep} onMember={onMember}

@@ -138,7 +138,7 @@ function Launch({project, team, onClose}: {project:Project; team:ProjectTeam; on
             <details>
               <summary className="cursor-pointer wrap-anywhere">
                 <span className="mr-2 font-mono text-xs text-muted-foreground">{i+1}</span>
-                {s.title}{s.parallel && "（并行）"}
+                {s.title}{s.parallel && "（并行）"}{s.workspaceMode === "isolated" && "（独立工作区）"}
                 <span className="ml-2 text-muted-foreground">{people.get(s.agentId)}</span>
               </summary>
               <p className="mt-2 whitespace-pre-line rounded-md bg-muted p-3 leading-relaxed wrap-anywhere">{s.instruction}</p>

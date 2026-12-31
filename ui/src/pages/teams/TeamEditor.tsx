@@ -82,6 +82,9 @@ export function TeamEditor({ companyId, agents, current, initial, startAt, onClo
     } else if (issue.path[0] === "ssotPaths") {
       select({...focus,panel:"settings"});
       setInvalid(issue.message);
+    } else if (issue.path[0] === "verificationChecks") {
+      select({...focus,panel:"settings"});
+      setInvalid(issue.code === "custom" ? issue.message : "请补全自动化门禁的名称和通过标准（或移除空白项）。");
     } else if (issue.path[2] === "endsPrototype") {
       select({...focus,view:"flow",step:index,panel:"settings"});
       setInvalid(issue.message);

@@ -3669,6 +3669,13 @@
       "when": 1798702775556,
       "tag": "0525_romantic_outlaw_kid",
       "breakpoints": true
+    },
+    {
+      "idx": 526,
+      "version": "7",
+      "when": 1798704085784,
+      "tag": "0526_orange_thunderbolt_ross",
+      "breakpoints": true
     }
   ]
 }

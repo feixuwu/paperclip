@@ -1,5 +1,5 @@
 import { integer, jsonb, pgTable, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
-import type { ProjectTeamDraft } from "@paperclipai/shared";
+import type { ProjectTeamDraft, TeamVerificationCheck } from "@paperclipai/shared";
 import { companies } from "./companies.js";
 
 export const projectTeams = pgTable("project_teams", {
@@ -11,6 +11,7 @@ export const projectTeams = pgTable("project_teams", {
   members: jsonb("members").$type<ProjectTeamDraft["members"]>().notNull(),
   steps: jsonb("steps").$type<ProjectTeamDraft["steps"]>().notNull(),
   ssotPaths: jsonb("ssot_paths").$type<string[]>().notNull().default([]),
+  verificationChecks: jsonb("verification_checks").$type<TeamVerificationCheck[]>().notNull().default([]),
   revision: integer("revision").notNull().default(1),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),

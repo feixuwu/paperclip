@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { hasTeamPhases, projectTeamSchema, teamPhases, type Agent } from "@paperclipai/shared";
+import { hasTeamPhases, parseTeamDeliverySummary, projectTeamSchema, teamPhases, type Agent } from "@paperclipai/shared";
 import { emptyTeam, withRoster, parseDraft, draftPrompt, reordered, recentDesigns, teamDesignTitle, workflowPreview, moveStep, removeStep, setStepGateLabel } from "./team-model";
+import { GAME_STUDIO_TEMPLATES, instantiateTeamTemplate, suggestTemplateAssignments } from "./team-templates";
 import { projectProgress, progressText } from "./project-progress";
 import { stageGroups, placeStep, managerCandidates, setPrototypeEnd } from "./team-model";
 
@@ -202,5 +203,61 @@ describe("project team editor", () => {
     const afterLeave = withRoster(routedTeam, agents.filter(a => a.id !== agents[3].id));
     expect(afterLeave.steps[1].returnRule?.alternateTargets?.[0]?.agentId).toBe("");
     expect(projectTeamSchema.safeParse(afterLeave).success).toBe(false);
+  });
+
+  it("instantiates all game studio templates into valid drafts and parses structured delivery summaries", () => {
+    const studioRoster = [
+      "制作人", "主策划", "玩法主程", "UI工程师", "美术TA", "音频设计", "QA测试", "独立试玩员",
+    ].map((name, i) => ({
+      id: `30000000-0000-4000-8000-00000000000${i}`,
+      name,
+      title: name,
+      role: "general",
+    })) as unknown as Agent[];
+
+    for (const template of GAME_STUDIO_TEMPLATES) {
+      const assignments = suggestTemplateAssignments(template, studioRoster);
+      const draft = instantiateTeamTemplate(template, assignments);
+      const parsed = projectTeamSchema.safeParse(draft);
+      expect(parsed.success, template.id).toBe(true);
+      expect(hasTeamPhases(draft)).toBe(true);
+      expect(draft.ssotPaths?.length).toBeGreaterThan(0);
+      expect(draft.verificationChecks?.length).toBeGreaterThan(0);
+    }
+
+    // With fewer agents than template roles, duplicate role assignments merge cleanly without cycles or reviewer/target collisions.
+    const smallRoster = studioRoster.slice(0, 3);
+    const prodTemplate = GAME_STUDIO_TEMPLATES.find(t => t.id === "game-production-studio")!;
+    const mergedDraft = instantiateTeamTemplate(prodTemplate, suggestTemplateAssignments(prodTemplate, smallRoster));
+    expect(mergedDraft.members).toHaveLength(3);
+    expect(new Set(mergedDraft.members.map(m => m.agentId)).size).toBe(3);
+    expect(projectTeamSchema.safeParse(mergedDraft).success).toBe(true);
+
+    // Removing the last step clears any trailing gateLabel that would otherwise become orphaned.
+    const gated = [
+      { ...sample().steps[0], title: "概念", gateLabel: "概念立项" },
+      { ...sample().steps[0], title: "正式" },
+    ];
+    expect(removeStep(gated, 1)[0]?.gateLabel).toBeUndefined();
+
+    // Duplicate verificationChecks names are rejected.
+    const base = sample();
+    expect(projectTeamSchema.safeParse({
+      ...base,
+      verificationChecks: [
+        { name: "构建检查", command: "pnpm build", criteria: "exit 0", required: true },
+        { name: "构建检查", criteria: "duplicate", required: false },
+      ],
+    }).success).toBe(false);
+
+    // Structured team-delivery parser supports raw JSON and fenced markdown, and rejects invalid URLs/empty bodies.
+    expect(parseTeamDeliverySummary('```json\n{"previewUrl":"https://demo.example.com","summary":"OK","checkResults":[{"name":"build","status":"pass"}]}\n```')).toMatchObject({
+      previewUrl: "https://demo.example.com",
+      summary: "OK",
+      checkResults: [{ name: "build", status: "pass" }],
+    });
+    expect(parseTeamDeliverySummary('{"previewUrl":"javascript:alert(1)"}')).toBeNull();
+    expect(parseTeamDeliverySummary("{}")).toBeNull();
+    expect(parseTeamDeliverySummary("not json")).toBeNull();
   });
 });

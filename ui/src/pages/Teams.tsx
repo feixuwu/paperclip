@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowUpRight, Copy, Folder, Pencil, Plus, Sparkles, Trash2, Users } from "lucide-react";
+import { ArrowUpRight, Copy, Folder, LayoutTemplate, Pencil, Plus, Sparkles, Trash2, Users } from "lucide-react";
 import { hasTeamPhases, prototypeEnd, type ProjectTeam, type ProjectTeamDraft } from "@paperclipai/shared";
 import { agentsApi } from "@/api/agents";
 import { projectTeamsApi, projectTeamsQuery } from "@/api/projectTeams";
@@ -18,6 +18,7 @@ import { PageSkeleton } from "@/components/PageSkeleton";
 import { NewProjectForm } from "@/components/NewProjectDialog";
 import { TeamEditor } from "./teams/TeamEditor";
 import { TeamDesigner } from "./teams/TeamDesigner";
+import { TeamTemplateDialog } from "./teams/TeamTemplateDialog";
 import { firstFocus, TeamWorkspace, type TeamFocus } from "./teams/TeamWorkspace";
 import { emptyTeam, teamDraft } from "./teams/team-model";
 
@@ -67,6 +68,7 @@ function TeamHub({companyId}: { companyId: string }) {
   const [editor,setEditor] = useState<{ draft: ProjectTeamDraft; current?: ProjectTeam; ai?: boolean; startAt?: TeamFocus } | null>(null);
   const [newProject,setNewProject] = useState(false);
   const [asking,setAsking] = useState(params.has("design"));
+  const [pickingTemplate,setPickingTemplate] = useState(false);
   const [confirm,setConfirm] = useState("");
   const members = useMemo(() => (roster.data ?? []).filter(a => a.companyId === companyId && !["terminated","pending_approval"].includes(a.status)),[roster.data,companyId]);
   const counts = useMemo(() => {
@@ -121,6 +123,7 @@ function TeamHub({companyId}: { companyId: string }) {
         {canEdit && <Button className="md:hidden" size="sm" onClick={edit}><Pencil/> 编辑成员和流程</Button>}
       </div> : <h1 className="text-xl font-semibold">团队</h1>}
       {canEdit && <div className="flex flex-wrap gap-2">
+        <Button size="sm" variant="outline" onClick={() => setPickingTemplate(true)}><LayoutTemplate/> 从模板新建</Button>
         <Button size="sm" variant="outline" onClick={() => setAsking(true)}><Sparkles/> AI 帮我组队</Button>
         <Button size="sm" variant={team ? "outline" : "default"} onClick={() => setEditor({draft:emptyTeam()})}><Plus/> 新建团队</Button>
         {team && <>
@@ -171,6 +174,8 @@ function TeamHub({companyId}: { companyId: string }) {
     {asking && <TeamDesigner key={params.get("design") ?? "new"} companyId={companyId} agents={members} request={params.get("design")} onClose={()=>setAsking(false)}
       onRestart={()=>setParams({})}
       onStarted={id=>setParams({design:id})} onDraft={draft=>{setAsking(false); setEditor({draft,ai:true});}} />}
+    {pickingTemplate && <TeamTemplateDialog agents={members} onClose={()=>setPickingTemplate(false)}
+      onApply={draft=>{setPickingTemplate(false); setEditor({draft});}} />}
     {newProject && team && <NewProjectForm companyId={companyId} teamId={team.id} onClose={()=>setNewProject(false)}
       onCreated={p=>navigate(projectUrl(p)+"/issues")} />}
   </div>;

@@ -203,6 +203,7 @@ export function StepGraph({ team, roster, groups, selected, onSelect, onMove, on
                 {agent && <AgentAvatar agent={agent} size={24}/>}
                 <span className="truncate">{!step.agentId ? "待分配" : !agent ? "成员不可用" : roles.get(step.agentId) || agent.name}</span>
                 {group.length > 1 && <span className="team-peer-label flex shrink-0 items-center gap-1"><GitFork className="size-3"/>并行</span>}
+                {step.workspaceMode === "isolated" && <span className="shrink-0 rounded bg-muted px-1 py-0.5 font-mono text-[10px]">Worktree</span>}
               </span>
             </span>
             {onMove && <GripVertical className="team-grip size-4 shrink-0 text-muted-foreground"/>}

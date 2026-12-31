@@ -1,14 +1,14 @@
 import type { Request, Router } from "express";
 import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
-import { type Db, projects, projectTeams, projectTeamRuns } from "@paperclipai/db";
+import { type Db, projects, projectTeams, projectTeamRuns, projectWorkspaces } from "@paperclipai/db";
 import {
   decideTeamPhaseSchema, hasTeamPhases, projectTeamSchema, startTeamWorkSchema, teamPhases, updateProjectTeamSchema,
   type ProjectTeamDraft, type StartTeamWork, type TeamPhaseRound, type TeamWorkResult,
 } from "@paperclipai/shared";
 import { assertBoard, assertCompanyAccess, getActorInfo } from "./authz.js";
 import { conflict, forbidden, notFound } from "../errors.js";
-import { accessService, issueService } from "../services/index.js";
+import { accessService, instanceSettingsService, issueService } from "../services/index.js";
 import { persistActivity, publishActivity, type ActivityPublication } from "../services/activity-log.js";
 import { getDefaultCloudTrialInferenceController } from "../services/cloud-trial-inference.js";
 import { heartbeatService } from "../services/heartbeat.js";
@@ -93,6 +93,7 @@ export function registerProjectTeamRoutes(router: Router, db: Db) {
   function dispatch(req: Request, scope: ReviewScope) {
     const {companyId,projectId,ownerUserId} = scope;
     const events: ActivityPublication[] = [];
+    const launchWarnings: string[] = [];
     const ready: { id: string; identifier: string | null; assigneeAgentId: string; status: string; title: string }[] = [];
     async function create(conn: Db, team: ProjectTeamDraft & {id:string;revision:number}, input: StartTeamWork,
       round?:TeamPhaseRound, history:TeamPhaseRound[] = []) {
@@ -115,13 +116,34 @@ export function registerProjectTeamRoutes(router: Router, db: Db) {
           resource: { type: "issue", companyId, ...assignmentScope }, scope:assignmentScope });
         if (!decision.allowed) throw forbidden(decision.explanation);
       }
+      const needsIsolatedWorkspace = work.some(w => w.workspaceMode === "isolated");
+      let canUseIsolatedWorkspace = false;
+      if (needsIsolatedWorkspace) {
+        const experimental = await instanceSettingsService(conn).getExperimental();
+        const [ws] = await conn.select({ id: projectWorkspaces.id }).from(projectWorkspaces)
+          .where(and(eq(projectWorkspaces.companyId, companyId), eq(projectWorkspaces.projectId, projectId)))
+          .limit(1);
+        if (!experimental.enableIsolatedWorkspaces) {
+          launchWarnings.push("部分步骤配置了独立工作区（Worktree），但当前实例尚未开启实验性「独立工作区」功能，已回退为默认工作区运行。");
+        } else if (!ws) {
+          launchWarnings.push("部分步骤配置了独立工作区（Worktree），但当前项目尚未绑定代码仓库工作区，已回退为默认工作区运行。");
+        } else {
+          canUseIsolatedWorkspace = true;
+        }
+      }
       const result: TeamWorkResult["tasks"] = [];
       for (const [i, item] of work.entries()) {
         const blockers = item.needs.map(index => result[index].id);
         let replay = false;
+        const executionWorkspaceSettings = item.workspaceMode === "isolated" && canUseIsolatedWorkspace
+          ? { mode: "isolated_workspace" as const }
+          : item.workspaceMode === "shared"
+            ? { mode: "shared_workspace" as const }
+            : undefined;
         const issue = await issueStore.create(companyId, {
           title: item.title, description: item.description, projectId, scope: "board",
           executionPolicy:item.executionPolicy, executionState:item.executionState,
+          ...(executionWorkspaceSettings ? { executionWorkspaceSettings } : {}),
           assigneeAgentId: item.agentId, status: blockers.length ? "blocked" : "todo", blockedByIssueIds: blockers,
           createdByUserId: ownerUserId, actorResponsibleUserId: ownerUserId,
           workspaceSelectionActor: req.actor, allowDuplicate: true,
@@ -153,7 +175,7 @@ export function registerProjectTeamRoutes(router: Router, db: Db) {
     async function finish() {
       // No agent sees a partially built plan. Dependency wakeups handle later steps.
       events.forEach(event => publishActivity(event));
-      const warnings: string[] = [];
+      const warnings: string[] = [...launchWarnings];
       const heartbeat = heartbeatService(db);
       for (const issue of ready) {
         try {
@@ -206,10 +228,14 @@ export function registerProjectTeamRoutes(router: Router, db: Db) {
       } else {
         round.tasks = await batch.create(conn,team,input,round);
       }
-      const {name,purpose,leadAgentId,members,steps,ssotPaths} = team;
+      const {name,purpose,leadAgentId,members,steps,ssotPaths,verificationChecks} = team;
       const [run] = await tx.insert(projectTeamRuns).values({
         companyId,projectId,ownerUserId,requestId:input.requestId,teamId:team.id,teamRevision:team.revision,
-        team:{name,purpose,leadAgentId,members,steps,...(ssotPaths?.length ? {ssotPaths} : {})},mode:input.mode,title:input.title,idea:input.brief,rounds:[round],
+        team:{
+          name,purpose,leadAgentId,members,steps,
+          ...(ssotPaths?.length ? {ssotPaths} : {}),
+          ...(verificationChecks?.length ? {verificationChecks} : {}),
+        },mode:input.mode,title:input.title,idea:input.brief,rounds:[round],
       }).returning({id:projectTeamRuns.id});
       await batch.record(conn,run.id,input.existingPrototype ? "project_team.prototype_imported" : "project_team.idea_submitted",
         {teamId:team.id,teamRevision:team.revision,roundId:round.id,taskIds:round.tasks.map(t=>t.id)});
@@ -258,8 +284,12 @@ export function registerProjectTeamRoutes(router: Router, db: Db) {
         if (live.revision > run.teamRevision) {
           upgradedFromRevision = run.teamRevision;
           activeRevision = live.revision;
-          const {name,purpose,leadAgentId,members,steps,ssotPaths} = live;
-          activeTeam = {name,purpose,leadAgentId,members,steps,...(ssotPaths?.length ? {ssotPaths} : {})};
+          const {name,purpose,leadAgentId,members,steps,ssotPaths,verificationChecks} = live;
+          activeTeam = {
+            name,purpose,leadAgentId,members,steps,
+            ...(ssotPaths?.length ? {ssotPaths} : {}),
+            ...(verificationChecks?.length ? {verificationChecks} : {}),
+          };
         }
       }
       const activePhases = teamPhases(activeTeam);
