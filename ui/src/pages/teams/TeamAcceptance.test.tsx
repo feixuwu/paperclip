@@ -183,16 +183,16 @@ describe("project human review",()=>{
         playtestGuide:"方向键移动，空格攻击，体验 3 分钟攻城循环。",
         highlights:["帧率稳定 60fps","支持手柄与键鼠"],
         checkResults:[
-          {name:"无头构建",status:"pass",detail:"exit 0"},
-          {name:"美术规范",status:"fail",detail:"Boss 贴图超过 2048px"},
+          {name:"无头构建",status:"pass",detail:"exit 0",verifiedBy:"server"},
+          {name:"美术规范",status:"fail",detail:"Boss 贴图超过 2048px",verifiedBy:"agent"},
         ],
       },
     });
     expect(host.textContent).toContain("首版可玩战斗原型已就绪");
     expect(host.textContent).toContain("方向键移动");
     expect(host.textContent).toContain("无头构建");
-    expect(host.textContent).toContain("通过");
-    expect(host.textContent).toContain("未通过");
+    expect(host.textContent).toContain("系统实测通过");
+    expect(host.textContent).toContain("Agent 自报未通过");
     const previewLink = host.querySelector<HTMLAnchorElement>('a[href="http://127.0.0.1:4173/demo"]');
     expect(previewLink?.textContent).toContain("打开试玩");
     const mediaLink = host.querySelector<HTMLAnchorElement>('a[href="/api/attachments/vid/content"]');

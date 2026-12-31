@@ -224,9 +224,10 @@ function DeliveryChecklist({review}:{review:TeamPhaseReview}) {
   if (!summary && !checks.length) return null;
   const resultsByName = new Map((summary?.checkResults ?? []).map(r => [r.name, r]));
   const extraResults = (summary?.checkResults ?? []).filter(r => !checks.some(c => c.name === r.name));
-  const statusBadge = (status?: "pass" | "fail" | "skip") => {
-    if (status === "pass") return <span className="inline-flex items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-[11px] font-medium text-(--status-task-icon-done)"><CheckCircle2 className="size-3"/>通过</span>;
-    if (status === "fail") return <span className="inline-flex items-center gap-1 rounded bg-destructive/10 px-1.5 py-0.5 text-[11px] font-medium text-destructive"><ShieldAlert className="size-3"/>未通过</span>;
+  const statusBadge = (status?: "pass" | "fail" | "skip", verifiedBy?: "server" | "agent") => {
+    const prefix = verifiedBy === "server" ? "系统实测" : verifiedBy === "agent" ? "Agent 自报" : "";
+    if (status === "pass") return <span className="inline-flex items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-[11px] font-medium text-(--status-task-icon-done)"><CheckCircle2 className="size-3"/>{prefix ? `${prefix}通过` : "通过"}</span>;
+    if (status === "fail") return <span className="inline-flex items-center gap-1 rounded bg-destructive/10 px-1.5 py-0.5 text-[11px] font-medium text-destructive"><ShieldAlert className="size-3"/>{prefix ? `${prefix}未通过` : "未通过"}</span>;
     if (status === "skip") return <span className="inline-flex items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">已跳过</span>;
     return <span className="inline-flex items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">待核对</span>;
   };
@@ -257,7 +258,7 @@ function DeliveryChecklist({review}:{review:TeamPhaseReview}) {
                 {check.required === false && <span className="ml-1 text-muted-foreground">（建议）</span>}
                 <span className="block text-muted-foreground">{res?.detail ?? check.criteria}</span>
               </span>
-              {statusBadge(res?.status)}
+              {statusBadge(res?.status, res?.verifiedBy)}
             </li>;
           })}
           {extraResults.map(res => (
@@ -266,7 +267,7 @@ function DeliveryChecklist({review}:{review:TeamPhaseReview}) {
                 <strong className="font-medium text-foreground">{res.name}</strong>
                 {res.detail && <span className="block text-muted-foreground">{res.detail}</span>}
               </span>
-              {statusBadge(res.status)}
+              {statusBadge(res.status, res.verifiedBy)}
             </li>
           ))}
         </ul>

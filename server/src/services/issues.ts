@@ -9770,6 +9770,7 @@ export function issueService(db: Db) {
           assigneeAgentId: issues.assigneeAgentId,
           status: issues.status,
           blockedTransitionAt: issues.blockedTransitionAt,
+          executionState: issues.executionState,
         })
         .from(issueRelations)
         .innerJoin(issues, eq(issueRelations.relatedIssueId, issues.id))
@@ -9817,6 +9818,13 @@ export function issueService(db: Db) {
           assigneeAgentId: candidate.assigneeAgentId!,
           blockerIssueIds: readiness.blockerIssueIds,
           blockedTransitionAt: candidate.blockedTransitionAt,
+          hasIdleTeamReview: Boolean(
+            candidate.status === "blocked" &&
+            candidate.executionState &&
+            typeof candidate.executionState === "object" &&
+            "teamReview" in candidate.executionState &&
+            (candidate.executionState as Record<string, unknown>).status === "idle",
+          ),
         }));
     },
 

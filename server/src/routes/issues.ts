@@ -433,6 +433,10 @@ import {
   redactIssueMonitorExternalRef,
   setIssueExecutionPolicyMonitorScheduledBy,
 } from "../services/issue-execution-policy.js";
+import {
+  enforceTeamVerificationGatesOnIssueTransition,
+  promoteDependencyReadyTeamReviewIssue,
+} from "../services/project-teams.js";
 import { buildExecutionWorkspaceAdapterConfig, parseProjectExecutionWorkspacePolicy, parseIssueExecutionWorkspaceSettings } from "../services/execution-workspace-policy.js";
 import type { PluginWorkerManager } from "../services/plugin-worker-manager.js";
 import {
@@ -16104,6 +16108,22 @@ export function issueRoutes(
 
       const nextStatus = updateFields.status ?? existing.status;
       if (!(await assertAgentMayLeaveBlocked(req, res, existing, nextStatus))) return;
+      if (req.actor.type === "agent") {
+        const verifiedResults = await enforceTeamVerificationGatesOnIssueTransition(db, {
+          issue: existing,
+          nextStatus,
+          nextExecutionState: updateFields.executionState,
+        });
+        if (verifiedResults) {
+          const baseState = parseIssueExecutionState(updateFields.executionState ?? existing.executionState);
+          if (baseState) {
+            updateFields.executionState = {
+              ...baseState,
+              teamVerificationResults: verifiedResults,
+            };
+          }
+        }
+      }
       const completesTaskOrFinalStage =
         (updateFields.status === "done" && existing.status !== "done") ||
         deferredNativeStageApproval;
@@ -17685,9 +17705,28 @@ export function issueRoutes(
           resolvedBlockerIssueId: string;
           blockerIssueIds: string[];
           blockedTransitionAt?: Date | string | null;
+          hasIdleTeamReview?: boolean;
           source: string;
           mutation: string;
         }) => {
+          if (input.hasIdleTeamReview) {
+            const promoted = await promoteDependencyReadyTeamReviewIssue(db, {
+              companyId: issue.companyId,
+              dependentIssueId: input.dependentIssueId,
+            });
+            if (promoted) {
+              const reviewWake = buildExecutionStageWakeup({
+                issueId: input.dependentIssueId,
+                previousState: promoted.previousState,
+                nextState: promoted.nextState,
+                interruptedRunId: null,
+                requestedByActorType: actor.actorType,
+                requestedByActorId: actor.actorId,
+              });
+              if (reviewWake) addWakeup(reviewWake.agentId, reviewWake.wakeup);
+              return;
+            }
+          }
           const idempotencyKey = buildIssueBlockersResolvedWakeStateKey({
             dependentIssueId: input.dependentIssueId,
             blockerIssueIds: input.blockerIssueIds,
@@ -17910,6 +17949,7 @@ export function issueRoutes(
               resolvedBlockerIssueId: issue.id,
               blockerIssueIds: dependent.blockerIssueIds,
               blockedTransitionAt: dependent.blockedTransitionAt,
+              hasIdleTeamReview: dependent.hasIdleTeamReview,
               source: "issue.blockers_resolved",
               mutation: "blocker_done",
             });
@@ -21266,7 +21306,26 @@ export function issueRoutes(
           resolvedBlockerIssueId: string;
           blockerIssueIds: string[];
           blockedTransitionAt?: Date | string | null;
+          hasIdleTeamReview?: boolean;
         }) => {
+          if (input.hasIdleTeamReview) {
+            const promoted = await promoteDependencyReadyTeamReviewIssue(db, {
+              companyId: currentIssue.companyId,
+              dependentIssueId: input.dependentIssueId,
+            });
+            if (promoted) {
+              const reviewWake = buildExecutionStageWakeup({
+                issueId: input.dependentIssueId,
+                previousState: promoted.previousState,
+                nextState: promoted.nextState,
+                interruptedRunId: null,
+                requestedByActorType: actor.actorType,
+                requestedByActorId: actor.actorId,
+              });
+              if (reviewWake) addWakeup(reviewWake.agentId, reviewWake.wakeup);
+              return;
+            }
+          }
           const idempotencyKey = buildIssueBlockersResolvedWakeStateKey({
             dependentIssueId: input.dependentIssueId,
             blockerIssueIds: input.blockerIssueIds,
@@ -21456,6 +21515,7 @@ export function issueRoutes(
               resolvedBlockerIssueId: currentIssue.id,
               blockerIssueIds: dependent.blockerIssueIds,
               blockedTransitionAt: dependent.blockedTransitionAt,
+              hasIdleTeamReview: dependent.hasIdleTeamReview,
             });
           }
         }

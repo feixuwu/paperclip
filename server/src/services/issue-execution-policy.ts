@@ -10,6 +10,7 @@ import type {
   IssueExecutionState,
   IssueMonitorScheduledBy,
   TeamReview,
+  TeamVerificationCheck,
 } from "@paperclipai/shared";
 import { issueExecutionPolicySchema, issueExecutionStateSchema } from "@paperclipai/shared";
 import { unprocessable } from "../errors.js";
@@ -131,12 +132,20 @@ function blankExecutionState(): IssueExecutionState {
   };
 }
 
-export function initialTeamReviewState(review: TeamReview) {
+export function initialTeamReviewState(review: TeamReview, verificationChecks?: TeamVerificationCheck[]) {
   return {
     ...blankExecutionState(),
     teamReview: review,
+    ...(verificationChecks?.length ? { teamVerificationChecks: verificationChecks } : {}),
     returnAssignee: { type:"agent" as const, agentId:review.agentId, userId:null },
     changesRequestedCount: 0,
+  };
+}
+
+export function initialTeamVerificationState(verificationChecks: TeamVerificationCheck[]) {
+  return {
+    ...blankExecutionState(),
+    teamVerificationChecks: verificationChecks,
   };
 }
 
@@ -1256,7 +1265,12 @@ export function buildIssueMonitorClearedPatch(input: {
 }
 
 export function applyIssueExecutionPolicyTransition(input: TransitionInput): TransitionResult {
-  const frozen = input.issue.executionState?.teamReview ? parseIssueExecutionState(input.issue.executionState) : null;
+  const rawState = input.issue.executionState;
+  const hasTeamMetadata = Boolean(
+    rawState && typeof rawState === "object" &&
+    ("teamReview" in rawState || "teamVerificationChecks" in rawState || "teamVerificationResults" in rawState),
+  );
+  const frozen = hasTeamMetadata ? parseIssueExecutionState(rawState) : null;
   const review = frozen?.teamReview;
   let routedReturnAgentId: string | null = null;
   if (review) {
@@ -1285,6 +1299,32 @@ export function applyIssueExecutionPolicyTransition(input: TransitionInput): Tra
         requested.assigneeUserId === null &&
         typeof requested.assigneeAgentId === "string" &&
         authorizedReturnAgents.has(requested.assigneeAgentId);
+      const isReturnHandlerRelay =
+        frozen?.status === "changes_requested" &&
+        input.issue.status === "in_progress" &&
+        input.actor.agentId === input.issue.assigneeAgentId &&
+        (input.requestedStatus === undefined || input.requestedStatus === "in_progress") &&
+        requested.assigneeUserId === null &&
+        typeof requested.assigneeAgentId === "string" &&
+        authorizedReturnAgents.has(requested.assigneeAgentId);
+      if (isReturnHandlerRelay) {
+        if (!input.commentBody?.trim()) {
+          throw unprocessable("转交协作修订时请附上已完成内容与待跟进说明。");
+        }
+        const relayAssignee = { type: "agent" as const, agentId: requested.assigneeAgentId, userId: null };
+        return {
+          patch: {
+            status: "in_progress",
+            assigneeAgentId: relayAssignee.agentId,
+            assigneeUserId: null,
+            executionState: {
+              ...frozen,
+              returnAssignee: relayAssignee,
+            },
+          },
+          workflowControlledAssignment: true,
+        };
+      }
       if (!isReviewerRoutingReturn) {
         throw unprocessable("请通过提交复核或退回交接，不要手动改派本轮任务。");
       }
@@ -1294,6 +1334,15 @@ export function applyIssueExecutionPolicyTransition(input: TransitionInput): Tra
   const stageResult = applyIssueExecutionStageTransition(input);
   const monitorPatch = applyMonitorTransition(input, stageResult.patch);
   Object.assign(stageResult.patch, monitorPatch);
+  if (stageResult.patch.executionState && typeof stageResult.patch.executionState === "object") {
+    if (frozen?.teamVerificationChecks?.length) {
+      stageResult.patch.executionState = {
+        ...stageResult.patch.executionState,
+        teamVerificationChecks: frozen.teamVerificationChecks,
+        ...(frozen.teamVerificationResults?.length ? { teamVerificationResults: frozen.teamVerificationResults } : {}),
+      };
+    }
+  }
   if (review && stageResult.patch.executionState) {
     const next = parseIssueExecutionState(stageResult.patch.executionState);
     if (!next) throw unprocessable("复核状态无效，请检查本轮任务。");

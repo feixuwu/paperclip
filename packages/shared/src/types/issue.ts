@@ -1,5 +1,9 @@
 import type { ChatProvider } from "./chat-channels.js";
-import type { TeamReview } from "../project-team.js";
+import type {
+  TeamDeliveryCheckResult,
+  TeamReview,
+  TeamVerificationCheck,
+} from "../project-team.js";
 import type { SuggestRoutinePayload, SuggestRoutineResult } from "../routine-suggestions.js";
 import type { ProposeResponsibilityBarPayload, ProposeResponsibilityBarResult } from "../responsibility-bars.js";
 import type { ProposeAutomationPayload, ProposeAutomationResult } from "../responsibility-automation.js";
@@ -840,6 +844,8 @@ export interface IssueReviewRequest {
 
 export interface IssueExecutionState {
   teamReview?: TeamReview;
+  teamVerificationChecks?: TeamVerificationCheck[];
+  teamVerificationResults?: TeamDeliveryCheckResult[];
   status: IssueExecutionStateStatus;
   currentStageId: string | null;
   currentStageIndex: number | null;

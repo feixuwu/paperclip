@@ -84,11 +84,17 @@ additional `{ condition, agentId, action }` routes for multi-target triage).
 The step's own `agentId` is its reviewer.
 The task retains the launch-time rule in `executionState.teamReview`.
 The submitter enters `in_review` and the reviewer records a decision with
-a comment via the ordinary task update endpoint. Approval completes the
+a comment via the ordinary task update endpoint. When a `returnRule` step has
+upstream prerequisites, completing all prerequisites automatically promotes the
+task directly from `blocked` to `in_review` and wakes the reviewer without a
+redundant courier turn by the submitter. Approval completes the
 step. Requesting changes transfers it to the default submitter, or to one of
 the pre-authorized `alternateTargets` when the reviewer specifies that target's
-`assigneeAgentId` in the same PATCH request. Resubmitting a fix or a
-disagreement returns the same task to the reviewer. A further rejection
+`assigneeAgentId` in the same PATCH request. Within a return round, an active
+alternate target may relay the task (`status: "in_progress"` with a comment and
+another authorized target's `assigneeAgentId`, such as the default implementer)
+without consuming an extra return count, or resubmit (`in_review`) back to the
+reviewer. A further rejection
 after `maxReturns` automatic returns escalates to the responsible human.
 The native review policy counts this last decision, so its `maxReviewRounds`
 is one greater than `maxReturns`.
@@ -98,6 +104,11 @@ Teams may also set `ssotPaths` (up to 12 repository-relative file paths such as
 files in place and keep scratch artifacts under `.paperclip-tmp/`, and
 `verificationChecks` (up to 8 `{ name, command?, criteria, required? }` gates)
 so tasks include explicit automated build, asset compliance, and smoke redlines.
+Required command-based checks run automatically on the server in the issue's
+bound local workspace before an agent advances a verified review or delivery
+step to `in_review` or `done` (customizable per step via `runVerification`),
+stamping `verifiedBy: "server"` results onto `executionState` and rejecting
+non-zero exits with 422.
 Each step may additionally set `workspaceMode` (`inherit` | `shared` | `isolated`)
 to request an isolated Git worktree execution workspace for parallel coding or
 asset steps (falling back with a warning if the project has no bound workspace).

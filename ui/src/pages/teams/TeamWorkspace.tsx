@@ -4,7 +4,7 @@ import {
   Network, Pencil, Plus, Settings2, Trash2, Undo2, UserPlus, Users, Workflow,
 } from "lucide-react";
 import {
-  hasTeamPhases, MAX_TEAM_VERIFICATION_CHECKS, prototypeEnd, teamPhases,
+  hasTeamPhases, MAX_TEAM_VERIFICATION_CHECKS, prototypeEnd, shouldStepRunVerification, teamPhases,
   type Agent, type ProjectTeamDraft, type TeamStepWorkspaceMode, type TeamVerificationCheck,
 } from "@paperclipai/shared";
 import { AgentAvatar } from "@/components/AgentAvatar";
@@ -321,6 +321,18 @@ function StepDetails({ team, roster, groups, index, onStep, onMember, change, in
           </span>
         )}
       </label>
+      {(team.verificationChecks ?? []).some(c => Boolean(c.command) && c.required !== false) && (
+        <label className="flex items-start gap-2 rounded-lg border bg-muted/30 p-2.5 text-xs leading-relaxed">
+          <input type="checkbox" className="mt-0.5"
+            aria-label="服务端实测自动化门禁"
+            checked={shouldStepRunVerification(step, index === team.steps.length - 1)}
+            onChange={e => update({ runVerification: e.target.checked })}/>
+          <span>
+            <strong className="font-medium text-foreground">提测或完成本步前由系统实测必过门禁命令</strong>
+            <span className="block text-muted-foreground">开启后，Agent 提交复核或标记完成时由服务端在项目工作区自动执行必过门禁命令，退出码非 0 直接拦截。</span>
+          </span>
+        </label>
+      )}
     </> : <>
       <h3 className="text-lg font-semibold leading-snug wrap-anywhere">{step.title}</h3>
       {step.workspaceMode === "isolated" && (

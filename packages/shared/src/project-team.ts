@@ -22,6 +22,10 @@ export const teamDeliveryCheckResultSchema = z.object({
   name: z.string().trim().min(1).max(80),
   status: z.enum(["pass", "fail", "skip"]),
   detail: z.string().trim().min(1).max(400).optional(),
+  verifiedBy: z.enum(["server", "agent"]).optional(),
+  exitCode: z.number().int().nullable().optional(),
+  durationMs: z.number().int().nonnegative().optional(),
+  checkedAt: z.string().optional(),
 }).strict();
 export type TeamDeliveryCheckResult = z.infer<typeof teamDeliveryCheckResultSchema>;
 
@@ -102,6 +106,8 @@ const step = z.object({
   gateLabel: z.string().trim().min(1).max(40).optional(),
   // Optional execution workspace policy for this step (e.g. isolated Git worktree for parallel coders/artists).
   workspaceMode: teamStepWorkspaceModeSchema.optional(),
+  // Optional override for whether required command-based verificationChecks run as a server gate on this step.
+  runVerification: z.boolean().optional(),
 }).strict();
 
 export const projectTeamSchema = z.object({
@@ -242,6 +248,14 @@ export function teamPhases(team: Pick<ProjectTeamDraft, "steps">): TeamPhaseDefi
 
 export function hasTeamPhases(team: Pick<ProjectTeamDraft, "steps">) {
   return teamPhases(team).length >= 2;
+}
+
+export function shouldStepRunVerification(
+  s: Pick<ProjectTeamDraft["steps"][number], "runVerification" | "returnRule" | "endsPrototype" | "gateLabel">,
+  isLastStep: boolean,
+): boolean {
+  if (s.runVerification !== undefined) return s.runVerification;
+  return Boolean(s.returnRule || s.endsPrototype || (isLastStep && !s.gateLabel));
 }
 
 export type ProjectTeam = ProjectTeamDraft & {

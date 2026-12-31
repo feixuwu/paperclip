@@ -1,10 +1,30 @@
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { and, asc, eq, inArray, sql } from "drizzle-orm";
-import { agents, projectTeams, projects, type Db } from "@paperclipai/db";
-import type { ProjectTeam, ProjectTeamDraft, StartTeamWork, TeamStepWorkspaceMode } from "@paperclipai/shared";
+import { statSync } from "node:fs";
+import { and, asc, desc, eq, inArray, ne, sql } from "drizzle-orm";
+import { sanitizeInheritedPaperclipEnv } from "@paperclipai/adapter-utils/server-utils";
+import {
+  agents, executionWorkspaces, issueRelations, issues, projectTeams, projectWorkspaces, projects, type Db,
+} from "@paperclipai/db";
+import {
+  shouldStepRunVerification,
+  type IssueExecutionState,
+  type ProjectTeam,
+  type ProjectTeamDraft,
+  type StartTeamWork,
+  type TeamDeliveryCheckResult,
+  type TeamStepWorkspaceMode,
+  type TeamVerificationCheck,
+} from "@paperclipai/shared";
 import { conflict, notFound, unprocessable } from "../errors.js";
 import { persistActivity, publishActivity } from "./activity-log.js";
-import { initialTeamReviewState, normalizeIssueExecutionPolicy } from "./issue-execution-policy.js";
+import {
+  applyIssueExecutionPolicyTransition,
+  initialTeamReviewState,
+  initialTeamVerificationState,
+  normalizeIssueExecutionPolicy,
+  parseIssueExecutionState,
+} from "./issue-execution-policy.js";
 
 export async function projectTeamForCompany(db: Db, companyId: string, teamId: string) {
   const [team] = await db.select().from(projectTeams)
@@ -85,7 +105,7 @@ export interface TeamTask {
   needs: number[];
   workspaceMode?: TeamStepWorkspaceMode;
   executionPolicy?: Record<string, unknown>;
-  executionState?: ReturnType<typeof initialTeamReviewState>;
+  executionState?: IssueExecutionState;
 }
 
 export function describeTeamWork(
@@ -139,11 +159,15 @@ export function describeTeamWork(
   if (coordinated && !leadOpens) plan.push({
     title: input.title + " · 负责人开场", description: brief + "\n\n" + kickoff, agentId:team.leadAgentId, needs:[],
   });
+  const requiredCommandChecks = (team.verificationChecks ?? []).filter(c => Boolean(c.command) && c.required !== false);
   let previous: number[] = [], current: number[] = plan.length ? [0] : [];
   team.steps.forEach((s, i) => {
     if (!s.parallel) { previous = current; current = []; }
     current.push(plan.length);
     const rule = s.returnRule;
+    const gateChecks = requiredCommandChecks.length && shouldStepRunVerification(s, i === team.steps.length - 1)
+      ? requiredCommandChecks
+      : undefined;
     const wsNote = s.workspaceMode === "isolated"
       ? "本步采用独立工作区（Git Worktree）隔离执行。请在独立分支完成改动与验证，交付时写明分支名、改动范围与自测结果，避免直接覆盖共享主目录。"
       : null;
@@ -162,15 +186,19 @@ export function describeTeamWork(
             `- 默认退回给${submitter}（\`${rule.agentId}\`）：若${rule.condition} → ${rule.action}`,
             ...rule.alternateTargets.map(alt =>
               `- 分流退回给${names.get(alt.agentId)}（\`${alt.agentId}\`）：若${alt.condition}，在 PATCH 时一并传入 \`assigneeAgentId: "${alt.agentId}"\` → ${alt.action}`),
+            `- 被分流的成员完成规则/资产修订后，可直接提交复核（\`status: "in_review"\`），若需${submitter}同步修改代码后再复测，也可在同一轮内通过 \`PATCH\` 传入 \`status: "in_progress", assigneeAgentId: "${rule.agentId}"\` 并附说明转交落地。`,
           ].join("\n")
         : null;
+      const openingHandoffNote = previous.length > 0
+        ? `前置依赖步骤全部完成后，系统会自动将本任务送入复核（in_review）并直接唤醒${reviewer}检查前置工作的实际产出（无需${submitter}空跑中转）。`
+        : `首次由${submitter}提交实际版本、入口和必要材料给${reviewer}，提交本任务复核（in_review），系统自动交接。`;
       plan.push({
         title:`${input.title} · ${s.title}`, needs:previous, agentId:rule.agentId,
         ...(s.workspaceMode ? { workspaceMode: s.workspaceMode } : {}),
-        executionState:initialTeamReviewState(review), executionPolicy:{...policy},
+        executionState:initialTeamReviewState(review, gateChecks), executionPolicy:{...policy},
         description:[input.brief, ssotSection, checksSection, `## ${team.name} · 第 ${team.revision} 版 · 第 ${stepOffset + i + 1} 步（同一任务内往返）`,
           wsNote,
-          `首次由${submitter}提交前置工作的实际版本、入口和必要材料给${reviewer}。不要重做前置工作。提交本任务复核（in_review），系统自动交接。`,
+          openingHandoffNote,
           `由${reviewer}独立判断。要求如下。\n${s.instruction}`,
           `若${rule.pass}，给出依据并通过复核（approve）。若${rule.condition}，用请求修改（request_changes），附事实、复现办法或建议，系统会退给${submitter}。不要把有问题的报告标为通过。`,
           "当前复核人使用 Paperclip 的评审操作。使用 PATCH /api/issues/{当前任务ID} 时，通过使用 status=done，退回使用 status=in_progress，两者都要在同一请求提交 comment。系统按决定交接，不会从报告正文猜测结论。",
@@ -184,6 +212,7 @@ export function describeTeamWork(
     plan.push({
       title: `${input.title} · ${s.title}`,
       ...(s.workspaceMode ? { workspaceMode: s.workspaceMode } : {}),
+      ...(gateChecks ? { executionState: initialTeamVerificationState(gateChecks) } : {}),
       description: brief + `\n\n## 你只负责第 ${stepOffset + i + 1} 步：${s.title}\n${s.instruction}`
         + (wsNote ? `\n\n${wsNote}` : "")
         + `\n\n系统已经创建全部步骤。请先查看前置任务的交付结果，不要重复派单。完成后用通俗中文写明做了什么、依据和结果。需要人工批准时先发起确认并等待，不要提前完成。`
@@ -192,4 +221,326 @@ export function describeTeamWork(
     });
   });
   return plan;
+}
+
+export const DEFAULT_VERIFICATION_CHECK_TIMEOUT_MS = 120_000;
+const MAX_VERIFICATION_OUTPUT_CHARS = 1800;
+
+/**
+ * When all upstream blockers of a `teamReview` step complete, promote the
+ * blocked issue directly into `in_review` for the reviewer so the submitter
+ * does not burn an empty courier LLM turn just to forward prior work.
+ */
+export async function promoteDependencyReadyTeamReviewIssue(
+  dbOrTx: Db,
+  input: { companyId: string; dependentIssueId: string },
+): Promise<{
+  reviewerAgentId: string;
+  previousState: IssueExecutionState;
+  nextState: IssueExecutionState;
+} | null> {
+  const runInTx = async (tx: Db) => {
+    const [issue] = await tx
+      .select()
+      .from(issues)
+      .where(and(eq(issues.id, input.dependentIssueId), eq(issues.companyId, input.companyId)))
+      .for("update");
+    if (!issue || issue.status !== "blocked" || issue.executionRunId || issue.checkoutRunId) return null;
+    const previousState = parseIssueExecutionState(issue.executionState);
+    const review = previousState?.teamReview;
+    if (!previousState || !review || previousState.status !== "idle" || (previousState.changesRequestedCount ?? 0) > 0) {
+      return null;
+    }
+    const blockers = await tx
+      .select({ status: issues.status })
+      .from(issueRelations)
+      .innerJoin(issues, eq(issueRelations.issueId, issues.id))
+      .where(
+        and(
+          eq(issueRelations.companyId, input.companyId),
+          eq(issueRelations.type, "blocks"),
+          eq(issueRelations.relatedIssueId, issue.id),
+        ),
+      );
+    if (!blockers.length || blockers.some(b => b.status !== "done")) return null;
+    const policy = normalizeIssueExecutionPolicy(issue.executionPolicy);
+    if (!policy) return null;
+    const transition = applyIssueExecutionPolicyTransition({
+      issue,
+      policy,
+      previousPolicy: policy,
+      requestedStatus: "in_review",
+      requestedAssigneePatch: {},
+      actor: { agentId: review.agentId, userId: null },
+      commentBody: "前置依赖步骤已全部完成，系统自动送交复核。",
+    });
+    const nextState = parseIssueExecutionState(transition.patch.executionState);
+    if (!nextState || nextState.status !== "pending") return null;
+    const now = new Date();
+    await tx
+      .update(issues)
+      .set({
+        status: "in_review",
+        assigneeAgentId: review.reviewerAgentId,
+        assigneeUserId: null,
+        executionState: nextState as unknown as Record<string, unknown>,
+        unblockDescriptor: null,
+        blockedTransitionAt: null,
+        blockedOwnerNotifiedAt: null,
+        statusVersion: sql`${issues.statusVersion} + 1` as unknown as number,
+        updatedAt: now,
+      })
+      .where(eq(issues.id, issue.id));
+    const event = await persistActivity(tx, {
+      companyId: input.companyId,
+      actorType: "agent",
+      actorId: review.agentId,
+      action: "issue.updated",
+      entityType: "issue",
+      entityId: issue.id,
+      issueId: issue.id,
+      details: {
+        status: "in_review",
+        previousStatus: "blocked",
+        assigneeAgentId: review.reviewerAgentId,
+        autoPromotedTeamReview: true,
+      },
+    });
+    return {
+      reviewerAgentId: review.reviewerAgentId,
+      previousState,
+      nextState,
+      publication: event.publication,
+    };
+  };
+
+  if ("transaction" in dbOrTx && typeof dbOrTx.transaction === "function") {
+    const promoted = await dbOrTx.transaction(async tx => runInTx(tx as unknown as Db));
+    if (!promoted) return null;
+    publishActivity(promoted.publication);
+    return {
+      reviewerAgentId: promoted.reviewerAgentId,
+      previousState: promoted.previousState,
+      nextState: promoted.nextState,
+    };
+  }
+  const promoted = await runInTx(dbOrTx);
+  if (!promoted) return null;
+  publishActivity(promoted.publication);
+  return {
+    reviewerAgentId: promoted.reviewerAgentId,
+    previousState: promoted.previousState,
+    nextState: promoted.nextState,
+  };
+}
+
+async function resolveLocalVerificationWorkspaceCwd(
+  db: Db,
+  issue: {
+    companyId: string;
+    projectId: string | null;
+    projectWorkspaceId?: string | null;
+    executionWorkspaceId?: string | null;
+  },
+): Promise<string | null> {
+  let candidateCwd: string | null = null;
+  if (issue.executionWorkspaceId) {
+    const [execWs] = await db
+      .select({ cwd: executionWorkspaces.cwd })
+      .from(executionWorkspaces)
+      .where(and(eq(executionWorkspaces.companyId, issue.companyId), eq(executionWorkspaces.id, issue.executionWorkspaceId)))
+      .limit(1);
+    if (execWs?.cwd) candidateCwd = execWs.cwd;
+  }
+  if (!candidateCwd && issue.projectWorkspaceId) {
+    const [projWs] = await db
+      .select({ cwd: projectWorkspaces.cwd })
+      .from(projectWorkspaces)
+      .where(and(eq(projectWorkspaces.companyId, issue.companyId), eq(projectWorkspaces.id, issue.projectWorkspaceId)))
+      .limit(1);
+    if (projWs?.cwd) candidateCwd = projWs.cwd;
+  }
+  if (!candidateCwd && issue.projectId) {
+    const [primaryWs] = await db
+      .select({ cwd: projectWorkspaces.cwd })
+      .from(projectWorkspaces)
+      .where(and(
+        eq(projectWorkspaces.companyId, issue.companyId),
+        eq(projectWorkspaces.projectId, issue.projectId),
+        ne(projectWorkspaces.cwd, ""),
+      ))
+      .orderBy(desc(projectWorkspaces.isPrimary), asc(projectWorkspaces.createdAt))
+      .limit(1);
+    if (primaryWs?.cwd) candidateCwd = primaryWs.cwd;
+  }
+  if (!candidateCwd) return null;
+  try {
+    return statSync(candidateCwd).isDirectory() ? candidateCwd : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function runVerificationShellCommand(
+  command: string,
+  cwd: string,
+  timeoutMs = DEFAULT_VERIFICATION_CHECK_TIMEOUT_MS,
+): Promise<{ exitCode: number | null; timedOut: boolean; durationMs: number; outputTail: string }> {
+  const started = Date.now();
+  const sanitizedEnv: NodeJS.ProcessEnv = {
+    ...sanitizeInheritedPaperclipEnv(process.env),
+    CI: "1",
+  };
+  return new Promise(resolve => {
+    let combined = "";
+    let timedOut = false;
+    let settled = false;
+    const append = (chunk: Buffer | string) => {
+      combined += typeof chunk === "string" ? chunk : chunk.toString("utf8");
+      if (combined.length > MAX_VERIFICATION_OUTPUT_CHARS * 2) {
+        combined = combined.slice(-MAX_VERIFICATION_OUTPUT_CHARS);
+      }
+    };
+    const child = spawn(command, {
+      cwd,
+      env: sanitizedEnv,
+      shell: true,
+      windowsHide: true,
+      detached: process.platform !== "win32",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    child.stdout?.on("data", append);
+    child.stderr?.on("data", append);
+    const killTree = () => {
+      if (!child.pid) return;
+      if (process.platform === "win32") {
+        try {
+          spawn("taskkill", ["/T", "/F", "/PID", String(child.pid)], { windowsHide: true, stdio: "ignore" });
+        } catch { /* ignore */ }
+      } else {
+        try { process.kill(-child.pid, "SIGKILL"); } catch {
+          try { child.kill("SIGKILL"); } catch { /* ignore */ }
+        }
+      }
+    };
+    const timer = setTimeout(() => {
+      timedOut = true;
+      killTree();
+    }, timeoutMs);
+    const finish = (exitCode: number | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      const outputTail = combined.trim().slice(-MAX_VERIFICATION_OUTPUT_CHARS);
+      resolve({
+        exitCode,
+        timedOut,
+        durationMs: Math.max(0, Date.now() - started),
+        outputTail,
+      });
+    };
+    child.on("error", err => {
+      append(err.message);
+      finish(1);
+    });
+    child.on("close", code => finish(code));
+  });
+}
+
+/**
+ * Execute frozen command-based `teamVerificationChecks` on the issue's bound
+ * local workspace before allowing an agent to advance the task to `in_review`
+ * or `done`. Stamps server-verified results onto `executionState` and rejects
+ * with 422 on non-zero exit or timeout.
+ */
+export async function enforceTeamVerificationGatesOnIssueTransition(
+  db: Db,
+  input: {
+    issue: {
+      id: string;
+      companyId: string;
+      projectId: string | null;
+      status: string;
+      projectWorkspaceId?: string | null;
+      executionWorkspaceId?: string | null;
+      executionState?: unknown;
+    };
+    nextStatus: string;
+    nextExecutionState?: unknown;
+    timeoutMs?: number;
+  },
+): Promise<TeamDeliveryCheckResult[] | null> {
+  const existingState = parseIssueExecutionState(input.issue.executionState);
+  const checks = (existingState?.teamVerificationChecks ?? []).filter(c => Boolean(c.command) && c.required !== false);
+  if (!checks.length) return null;
+
+  const enteringReview = input.issue.status !== "in_review" && input.nextStatus === "in_review";
+  const enteringDone = input.issue.status !== "done" && input.nextStatus === "done";
+  if (!enteringReview && !enteringDone) return null;
+
+  // If the implementer already passed all server checks when entering in_review
+  // and the reviewer is now approving to done, keep the verified pass results
+  // unless a check is missing or had not passed.
+  if (enteringDone && input.issue.status === "in_review" && existingState?.teamVerificationResults?.length) {
+    const byName = new Map(existingState.teamVerificationResults.map(r => [r.name, r]));
+    const allAlreadyServerPassed = checks.every(c => {
+      const prev = byName.get(c.name);
+      return prev?.verifiedBy === "server" && prev.status === "pass";
+    });
+    if (allAlreadyServerPassed) return existingState.teamVerificationResults;
+  }
+
+  const cwd = await resolveLocalVerificationWorkspaceCwd(db, input.issue);
+  if (!cwd) return null;
+
+  const results: TeamDeliveryCheckResult[] = [];
+  let failedCheck: { check: TeamVerificationCheck; result: TeamDeliveryCheckResult; outputTail: string } | null = null;
+  for (const check of checks) {
+    const exec = await runVerificationShellCommand(check.command!, cwd, input.timeoutMs);
+    const passed = !exec.timedOut && exec.exitCode === 0;
+    const summaryLine = exec.timedOut
+      ? `执行超时（>${Math.round((input.timeoutMs ?? DEFAULT_VERIFICATION_CHECK_TIMEOUT_MS) / 1000)}s）`
+      : passed
+        ? `系统实测通过（exit 0 · ${(exec.durationMs / 1000).toFixed(1)}s）`
+        : `退出码 ${exec.exitCode ?? "null"}（${(exec.durationMs / 1000).toFixed(1)}s）${exec.outputTail ? `：${exec.outputTail.slice(-260)}` : ""}`;
+    const result: TeamDeliveryCheckResult = {
+      name: check.name,
+      status: passed ? "pass" : "fail",
+      verifiedBy: "server",
+      exitCode: exec.exitCode,
+      durationMs: exec.durationMs,
+      checkedAt: new Date().toISOString(),
+      detail: summaryLine.slice(0, 400),
+    };
+    results.push(result);
+    if (!passed) {
+      failedCheck = { check, result, outputTail: exec.outputTail };
+      break;
+    }
+  }
+
+  if (failedCheck) {
+    if (existingState) {
+      await db
+        .update(issues)
+        .set({
+          executionState: { ...existingState, teamVerificationResults: results },
+          updatedAt: new Date(),
+        })
+        .where(and(eq(issues.id, input.issue.id), eq(issues.companyId, input.issue.companyId)));
+    }
+    const outputSnippet = failedCheck.outputTail ? `\n输出摘要：\n${failedCheck.outputTail.slice(-800)}` : "";
+    throw unprocessable(
+      `自动化门禁「${failedCheck.check.name}」（\`${failedCheck.check.command}\`）未通过：${failedCheck.result.detail}${outputSnippet}`,
+      {
+        code: "team_verification_gate_failed",
+        checkName: failedCheck.check.name,
+        command: failedCheck.check.command,
+        exitCode: failedCheck.result.exitCode,
+        results,
+      },
+    );
+  }
+
+  return results;
 }

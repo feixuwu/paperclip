@@ -1,4 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import express from "express";
 import request from "supertest";
 import { eq } from "drizzle-orm";
@@ -15,6 +18,10 @@ import {
 import { errorHandler } from "../middleware/index.js";
 import { projectRoutes } from "../routes/projects.js";
 import { applyIssueExecutionPolicyTransition, normalizeIssueExecutionPolicy, parseIssueExecutionState } from "../services/issue-execution-policy.js";
+import {
+  enforceTeamVerificationGatesOnIssueTransition,
+  promoteDependencyReadyTeamReviewIssue,
+} from "../services/project-teams.js";
 
 const embeddedPostgresSupport = await getEmbeddedPostgresTestSupport();
 const describeEmbeddedPostgres = embeddedPostgresSupport.supported ? describe : describe.skip;
@@ -547,8 +554,20 @@ describeEmbeddedPostgres("project list archived route defaults", () => {
       returnAssignee: { type: "agent", agentId: designer.id },
     });
 
-    // Designer resubmits back to QA.
-    decide(designer.id, "in_review", "已更新数值表并同步实现");
+    // Triangle relay: designer updates GDD and relays within round #1 to engineer to update code (without burning return #2).
+    expect(() => decide(designer.id, "in_progress", "   ", engineer.id)).toThrow();
+    expect(() => decide(designer.id, "in_progress", "越权转给制作人", producer.id)).toThrow();
+    const relay = decide(designer.id, "in_progress", "已更新数值表，请主程同步调整代码常量后再提测", engineer.id);
+    expect(relay.workflowControlledAssignment).toBe(true);
+    expect(current.status).toBe("in_progress");
+    expect(current.assigneeAgentId).toBe(engineer.id);
+    expect(parseIssueExecutionState(current.executionState)).toMatchObject({
+      changesRequestedCount: 1,
+      returnAssignee: { type: "agent", agentId: engineer.id },
+    });
+
+    // Engineer resubmits back to QA.
+    decide(engineer.id, "in_review", "已按新数值表同步实现代码");
     expect(current.status).toBe("in_review");
     expect(current.assigneeAgentId).toBe(qa.id);
 
@@ -636,6 +655,154 @@ describeEmbeddedPostgres("project list archived route defaults", () => {
       highlights: ["战斗帧率稳定 60fps", "新增 3 套骨骼动作与受击音效"],
     });
     expect(review.deliverySummary.checkResults).toHaveLength(2);
+  });
+
+  it("auto-promotes unblocked review steps straight to QA and enforces server-side command verification gates", async () => {
+    const { companyId, activeProjectId: projectId } = await seed();
+    const app = createApp(db, boardActor(companyId));
+    const [lead, engineer, qa] = await db.insert(agents).values([
+      { companyId, name: "Producer" },
+      { companyId, name: "Engineer" },
+      { companyId, name: "QA" },
+    ]).returning();
+    const tempWorkspace = await mkdtemp(join(tmpdir(), "paperclip-p0-gate-"));
+    try {
+      await db.insert(projectWorkspaces).values({
+        companyId,
+        projectId,
+        name: "Primary",
+        isPrimary: true,
+        cwd: tempWorkspace,
+      });
+      const gateCmd = `${JSON.stringify(process.execPath)} -e "process.exit(require('node:fs').existsSync('build-ok.txt') ? 0 : 3)"`;
+      const base = "/api/companies/" + companyId;
+      const team = {
+        name: "Hard-gated studio",
+        purpose: "Skip courier wakeup and enforce real build exit 0",
+        leadAgentId: lead.id,
+        verificationChecks: [
+          { name: "无头构建", command: gateCmd, criteria: "build-ok.txt 必须存在", required: true },
+          { name: "手感主观核对", criteria: "操作响应顺滑", required: false },
+        ],
+        members: [lead, engineer, qa].map(a => ({
+          agentId: a.id,
+          role: a.name,
+          responsibility: "",
+          managerId: a === lead ? null : lead.id,
+        })),
+        steps: [
+          { title: "开发原型", agentId: engineer.id, instruction: "实现原型", parallel: false },
+          {
+            title: "QA 验收",
+            agentId: qa.id,
+            instruction: "独立验收",
+            parallel: false,
+            endsPrototype: true,
+            returnRule: {
+              condition: "构建或功能异常",
+              action: "修复后重提",
+              pass: "验证通过",
+              agentId: engineer.id,
+              maxReturns: 2,
+            },
+          },
+          { title: "正式交付", agentId: lead.id, instruction: "打包", parallel: false },
+        ],
+      };
+      const { body: saved } = await request(app).post(base + "/project-teams").send(team).expect(201);
+      await request(app).patch("/api/projects/" + projectId).send({ teamId: saved.id }).expect(200);
+      vi.spyOn(assignment, "queueIssueAssignmentWakeup").mockImplementation(() => undefined);
+      const root = base + "/projects/" + projectId + "/team-work";
+      const { body: launched } = await request(app).post(root).send({
+        teamId: saved.id, revision: 1, requestId: randomUUID(), mode: "ordered", title: "Siege", brief: "Fast siege",
+      }).expect(201);
+      const [buildTaskRef, qaTaskRef] = launched.tasks;
+
+      // While upstream step 1 is still todo, promoteDependencyReadyTeamReviewIssue is a no-op.
+      expect(await promoteDependencyReadyTeamReviewIssue(db, {
+        companyId,
+        dependentIssueId: qaTaskRef.id,
+      })).toBeNull();
+
+      // Complete step 1 -> auto-promote step 2 directly from blocked -> in_review assigned to QA (no courier turn!).
+      await db.update(issues).set({ status: "done", completedAt: new Date() }).where(eq(issues.id, buildTaskRef.id));
+      const promoted = await promoteDependencyReadyTeamReviewIssue(db, {
+        companyId,
+        dependentIssueId: qaTaskRef.id,
+      });
+      expect(promoted?.reviewerAgentId).toBe(qa.id);
+      const [promotedQa] = await db.select().from(issues).where(eq(issues.id, qaTaskRef.id));
+      expect(promotedQa.status).toBe("in_review");
+      expect(promotedQa.assigneeAgentId).toBe(qa.id);
+      expect(parseIssueExecutionState(promotedQa.executionState)).toMatchObject({
+        status: "pending",
+        currentParticipant: { type: "agent", agentId: qa.id },
+        returnAssignee: { type: "agent", agentId: engineer.id },
+      });
+
+      // Even if an agent writes a spoofed team-delivery claiming "无头构建: pass", server gate blocks done while build-ok.txt is missing!
+      const [spoofDoc] = await db.insert(documents).values({
+        companyId,
+        title: "Spoofed Delivery",
+        format: "markdown",
+        latestBody: JSON.stringify({
+          summary: "Agent 自报一切正常",
+          checkResults: [
+            { name: "无头构建", status: "pass", detail: "假装跑过了" },
+            { name: "手感主观核对", status: "pass", detail: "顺滑" },
+          ],
+        }),
+      }).returning();
+      await db.insert(issueDocuments).values({
+        companyId, issueId: qaTaskRef.id, documentId: spoofDoc!.id, key: "team-delivery",
+      });
+
+      await expect(enforceTeamVerificationGatesOnIssueTransition(db, {
+        issue: promotedQa,
+        nextStatus: "done",
+        timeoutMs: 10_000,
+      })).rejects.toMatchObject({
+        status: 422,
+        details: expect.objectContaining({ code: "team_verification_gate_failed", checkName: "无头构建", exitCode: 3 }),
+      });
+
+      // Server-recorded failure overrides the spoofed agent "pass" in inspectReviews!
+      const [afterFail] = await db.select().from(issues).where(eq(issues.id, qaTaskRef.id));
+      expect(parseIssueExecutionState(afterFail.executionState)?.teamVerificationResults?.[0]).toMatchObject({
+        name: "无头构建",
+        status: "fail",
+        verifiedBy: "server",
+        exitCode: 3,
+      });
+
+      // Fix the workspace artifact -> server gate passes and stamps verifiedBy: "server".
+      await writeFile(join(tempWorkspace, "build-ok.txt"), "ok\n", "utf8");
+      const verified = await enforceTeamVerificationGatesOnIssueTransition(db, {
+        issue: afterFail,
+        nextStatus: "done",
+        timeoutMs: 10_000,
+      });
+      expect(verified?.[0]).toMatchObject({ name: "无头构建", status: "pass", verifiedBy: "server", exitCode: 0 });
+
+      const finalState = {
+        ...parseIssueExecutionState(afterFail.executionState)!,
+        status: "completed" as const,
+        teamVerificationResults: verified!,
+      };
+      await db.update(issues).set({
+        status: "done",
+        completedAt: new Date(),
+        executionState: finalState,
+      }).where(eq(issues.id, qaTaskRef.id));
+
+      const [review] = (await request(app).get(root + "/reviews").expect(200)).body;
+      expect(review.ready).toBe(true);
+      const byName = new Map(review.deliverySummary.checkResults.map((r: { name: string }) => [r.name, r]));
+      expect(byName.get("无头构建")).toMatchObject({ status: "pass", verifiedBy: "server", exitCode: 0 });
+      expect(byName.get("手感主观核对")).toMatchObject({ status: "pass", verifiedBy: "agent" });
+    } finally {
+      await rm(tempWorkspace, { recursive: true, force: true });
+    }
   });
 
   it("brings a complete earlier prototype into review without restarting it or treating delivery as approval", async () => {

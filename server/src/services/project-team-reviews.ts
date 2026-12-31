@@ -6,9 +6,11 @@ import {
 } from "@paperclipai/db";
 import {
   parseTeamDeliverySummary, teamPhases, type ProjectTeam, type ProjectTeamDraft, type StartTeamWork,
-  type TeamDeliverySummary, type TeamPhaseDefinition, type TeamPhaseReview, type TeamPhaseRound, type TeamPhaseStepSummary,
+  type TeamDeliveryCheckResult, type TeamDeliverySummary, type TeamPhaseDefinition, type TeamPhaseReview,
+  type TeamPhaseRound, type TeamPhaseStepSummary,
 } from "@paperclipai/shared";
 import { conflict, notFound, unprocessable } from "../errors.js";
+import { parseIssueExecutionState } from "./issue-execution-policy.js";
 
 export type StoredTeamRun = typeof projectTeamRuns.$inferSelect;
 export type ReviewScope = { companyId: string; projectId: string; ownerUserId: string };
@@ -208,6 +210,28 @@ export async function inspectReviews(db: Db, scope: ReviewScope, runs: ReviewDat
       if (parsed) { deliverySummary = parsed; break; }
     }
     const batch = round.tasks.map(t=>byId.get(t.id));
+    // Merge server-verified gate results across the round's tasks so server
+    // execution always takes precedence over agent self-reported checkResults.
+    const serverResultsByName = new Map<string, TeamDeliveryCheckResult>();
+    for (const taskRow of batch) {
+      const parsedState = parseIssueExecutionState(taskRow?.state);
+      for (const item of parsedState?.teamVerificationResults ?? []) {
+        if (item.verifiedBy === "server") serverResultsByName.set(item.name, item);
+      }
+    }
+    if (serverResultsByName.size > 0 || deliverySummary?.checkResults?.length) {
+      const mergedChecks = new Map<string, TeamDeliveryCheckResult>();
+      for (const reported of deliverySummary?.checkResults ?? []) {
+        mergedChecks.set(reported.name, { ...reported, verifiedBy: reported.verifiedBy ?? "agent" });
+      }
+      for (const [name, verified] of serverResultsByName) {
+        mergedChecks.set(name, verified);
+      }
+      deliverySummary = {
+        ...(deliverySummary ?? {}),
+        checkResults: [...mergedChecks.values()],
+      };
+    }
     const missing = batch.some(t=>!t);
     const completed = batch.filter(t=>t?.status==="done" && !t.live && !waits.has(t.id) &&
       (!t.state?.teamReview || t.state.status==="completed")).length;

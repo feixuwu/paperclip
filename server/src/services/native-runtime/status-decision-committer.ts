@@ -78,6 +78,7 @@ import {
   resolveExternalChatResponseWaitAuthorizationInTransaction,
 } from "./chat-attachment-reuse.js";
 import { issueService } from "../issues.js";
+import { promoteDependencyReadyTeamReviewIssue } from "../project-teams.js";
 import { COMPLETION_REVIEW_STAGE_REASON, COMPLETION_REVIEW_STAGE_REJECTED_REASON, completionReviewStageEntry } from "../issue-execution-policy.js";
 import { companySkillService } from "../company-skills.js";
 import { syncRoutineRunStatusForIssue } from "../routine-run-status.js";
@@ -2603,6 +2604,49 @@ export async function commitNativeStatusDecision(input: {
         : {};
       for (const dependent of dependents) {
         const isCompletedChildParent = parent?.id === dependent.id;
+        if (!isCompletedChildParent && dependent.hasIdleTeamReview) {
+          const promoted = await promoteDependencyReadyTeamReviewIssue(tx as unknown as Db, {
+            companyId: input.companyId,
+            dependentIssueId: dependent.id,
+          });
+          if (promoted) {
+            const state = promoted.nextState;
+            const participant = state.currentParticipant;
+            if (participant?.type === "agent" && participant.agentId) {
+              const executionStage = {
+                wakeRole: "reviewer" as const,
+                stageId: state.currentStageId,
+                stageType: state.currentStageType,
+                currentParticipant: participant,
+                returnAssignee: state.returnAssignee,
+                reviewRequest: state.reviewRequest ?? null,
+                lastDecisionOutcome: state.lastDecisionOutcome,
+                allowedActions: ["approve", "request_changes"],
+              };
+              const wakeId = await enqueueWake({
+                tx: tx as unknown as Db,
+                companyId: input.companyId,
+                issueId: dependent.id,
+                agentId: participant.agentId,
+                reason: "execution_review_requested",
+                idempotencyKey: `native-status:${decisionRow.id}:team-review:${dependent.id}`,
+                payload: { mutation: "update", executionStage },
+                contextSnapshot: { executionStage, executionStageSource: "issue.execution_stage" },
+              });
+              materialized.push({
+                effectKind: "dependency_wake",
+                targetType: "agent_wakeup_request",
+                targetId: wakeId,
+                payload: {
+                  dependentIssueId: dependent.id,
+                  resolvedBlockerIssueId: input.issueId,
+                  autoPromotedTeamReview: true,
+                },
+              });
+              continue;
+            }
+          }
+        }
         const idempotencyKey = isCompletedChildParent
           ? `issue_children_completed:${dependent.id}:${input.issueId}${childCompletionRevision}`
           : buildIssueBlockersResolvedWakeIdempotencyKey({

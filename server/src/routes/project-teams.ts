@@ -107,7 +107,7 @@ export function registerProjectTeamRoutes(router: Router, db: Db) {
         const count = phase.steps.length - phase.steps.findLastIndex(step=>!step.parallel);
         if (count > 1) round.deliveryCount = count;
       }
-      for (const assigneeAgentId of new Set(work.flatMap(w => w.executionState
+      for (const assigneeAgentId of new Set(work.flatMap(w => w.executionState?.teamReview
         ? [w.agentId,w.executionState.teamReview.reviewerAgentId,
             ...(w.executionState.teamReview.alternateTargets?.map(t => t.agentId) ?? [])]
         : [w.agentId]))) {
@@ -142,7 +142,8 @@ export function registerProjectTeamRoutes(router: Router, db: Db) {
             : undefined;
         const issue = await issueStore.create(companyId, {
           title: item.title, description: item.description, projectId, scope: "board",
-          executionPolicy:item.executionPolicy, executionState:item.executionState,
+          executionPolicy:item.executionPolicy,
+          executionState: item.executionState as unknown as Record<string, unknown> | undefined,
           ...(executionWorkspaceSettings ? { executionWorkspaceSettings } : {}),
           assigneeAgentId: item.agentId, status: blockers.length ? "blocked" : "todo", blockedByIssueIds: blockers,
           createdByUserId: ownerUserId, actorResponsibleUserId: ownerUserId,
@@ -157,7 +158,7 @@ export function registerProjectTeamRoutes(router: Router, db: Db) {
           entityType: "issue", entityId: issue.id, issueId: issue.id,
           details: { projectId, teamId: team.id, teamRevision: team.revision, mode: input.mode, step: i,
             ...(round ? {phase:round.phase,round:round.number,roundId:round.id} : {}),
-            ...(item.executionState ? {reviewerAgentId:item.executionState.teamReview.reviewerAgentId,
+            ...(item.executionState?.teamReview ? {reviewerAgentId:item.executionState.teamReview.reviewerAgentId,
               maxReturns:item.executionState.teamReview.maxReturns} : {}),
             requestId: input.requestId, status: issue.status, assigneeAgentId: item.agentId, blockedByIssueIds: blockers },
         })).publication);
